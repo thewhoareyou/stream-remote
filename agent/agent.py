@@ -373,22 +373,28 @@ def vlm_task(m, goal):
     start = time.time()
     spend = _SPEND
     spend.update({"shot": 0.0, "model": 0.0, "act": 0.0, "verify": 0.0})
+    next_shot = next_shot_url = None
     for step in range(MAX_STEPS):
         if time.time() - start > STEP_TIMEOUT:
             return _finish({"status": "unknown", "code": "timeout",
                             "message": "Ran out of time mid-task."})
         t0 = time.time()
         try:
-            shot = m.shot_b64()
+            cur_url = m.url()
+            if next_shot is not None and cur_url == next_shot_url:
+                shot = next_shot
+            else:
+                shot = m.shot_b64()
         except Exception as e:
             return _finish({"status": "unknown", "code": "shot_failed",
                             "message": f"Screenshot failed: {e}"})
+        next_shot = next_shot_url = None
         t_shot = time.time()
         spend["shot"] += t_shot - t0
         msg = [{"role": "system", "content": SYS},
                {"role": "user",
                 "content": (f"Goal: {goal}\n"
-                            f"Current URL: {m.url()}\n"
+                            f"Current URL: {cur_url}\n"
                             f"Actions so far: {json.dumps(history) or '[]'}"
                             "\nReply with ONE JSON action."),
                 "images": [shot]}]
@@ -463,6 +469,9 @@ def vlm_task(m, goal):
                 _transcript({"step": step + 1, "verify": vv,
                              "ms": {"verify": round(
                                  (time.time() - tv) * 1000)}})
+                # The just-verified frame is still current — reuse it as
+                # the next step's shot (guarded by URL unchanged above).
+                next_shot, next_shot_url = shot2, m.url()
                 if vv.get("done"):
                     return _finish({"status": "ok", "code": "task_done",
                                     "message": str(vv.get("message")

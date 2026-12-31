@@ -41,6 +41,7 @@ class VoiceActivity : Activity() {
     private lateinit var result: TextView
     private lateinit var spinner: ProgressBar
     private lateinit var zones: LinearLayout
+    private var engineTag = ""
 
     private val stopper = Runnable { speech?.stop() }
 
@@ -251,13 +252,16 @@ class VoiceActivity : Activity() {
             }
             override fun onError(message: String) {
                 if (phase != Phase.LISTENING) return
-                // Any capture error just returns to idle — the session
-                // itself never dies, the user can tap again.
-                appendLog("✗ $message")
+                // A capture error is NOT a command failure — mark it
+                // with · (quieter) not ✗, tagged with the engine so
+                // on-device vs network behavior is visible in the log.
+                appendLog("· $message · $engineTag")
                 toIdle()
             }
         })
         speech?.start()
+        engineTag = speech?.engineName ?: ""
+        status.text = "Listening → ${host.label} · $engineTag"
         handler.postDelayed(stopper, CAPTURE_MS)
     }
 
@@ -277,7 +281,7 @@ class VoiceActivity : Activity() {
                         "Pairing rejected — re-pair on the host"
                     RemoteClient.Reply.Offline -> getString(R.string.offline)
                 }
-                appendLog("→ $line")
+                appendLog("→ $line · $engineTag")
                 toIdle()
             }
         }
@@ -320,7 +324,7 @@ class VoiceActivity : Activity() {
                         "Pairing rejected — re-pair on the host"
                     RemoteClient.Reply.Offline -> getString(R.string.offline)
                 }
-                appendLog("→ $line")
+                appendLog("→ $line · $engineTag")
                 toIdle()
             }
         }

@@ -11,8 +11,8 @@ android {
         applicationId = "com.michael.streamremote"
         minSdk = 31
         targetSdk = 37
-        versionCode = 17
-        versionName = "0.8.2"
+        versionCode = 18
+        versionName = "0.8.3"
     }
     buildFeatures {
         buildConfig = true

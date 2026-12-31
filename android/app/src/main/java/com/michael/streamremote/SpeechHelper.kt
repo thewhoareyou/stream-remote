@@ -29,6 +29,11 @@ class SpeechHelper(
     private val handler = Handler(Looper.getMainLooper())
     private var finished = false
 
+    /** Which engine actually handled this session — shown in the log so
+     *  on-device vs network behavior is observable, not assumed. */
+    var engineName = "unknown"
+        private set
+
     val onDeviceAvailable: Boolean
         get() = Build.VERSION.SDK_INT >= 31 && runCatching {
             SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx)
@@ -40,15 +45,18 @@ class SpeechHelper(
         // return null on devices without a compatible recognition service.
         // strictLocal: refuse the networked fallback entirely — audio
         // never leaves the device when the on-device engine is missing.
+        var onDevice = false
         recognizer = try {
             if (onDeviceAvailable)
                 SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx)
+                    .also { onDevice = true }
             else null
         } catch (e: Exception) {
             null
         } ?: if (strictLocal(ctx)) null
              else runCatching { SpeechRecognizer.createSpeechRecognizer(ctx) }
                 .getOrNull()
+        engineName = if (onDevice) "on-device" else "network"
         if (recognizer == null) {
             cb.onError(if (strictLocal(ctx))
                 "On-device speech unavailable (strict-local is on)"

@@ -211,6 +211,43 @@ class TestLedger(unittest.TestCase):
         self.assertIsNone(
             self.ledger.match_route("open bluey on disney plus"))
 
+    def test_match_route_media_search_stays_a_search(self):
+        # Round-6: a stored 'search' must never come back as 'play'.
+        self.ledger.upsert_interaction(
+            "a" * 36, phrase="search for bluey on disney plus",
+            route="task:grammar:media_search", op="bluey",
+            service="disney plus", status="ok")
+        # paraphrase recall preserves the ACTION kind
+        hit = self.ledger.match_route(
+            "could you search for bluey on disney plus")
+        self.assertEqual(hit["kind"], "media_search")
+        self.assertEqual(hit["q"], "bluey")
+        self.assertEqual(hit["service"], "disney plus")
+        # a play request can't borrow the search frame either
+        self.assertIsNone(
+            self.ledger.match_route("play bluey on disney plus"))
+
+    def test_match_route_skips_unverifiable_legacy_action(self):
+        # A pre-split media_play row whose stored frame says 'search'
+        # cannot establish its action -> skipped entirely.
+        self.ledger.upsert_interaction(
+            "a" * 36, phrase="search for bluey on disney plus",
+            route="task:grammar:media_play", op="bluey",
+            service="disney plus", status="ok")
+        self.assertIsNone(
+            self.ledger.match_route(
+                "search for bluey on disney plus"))
+        self.assertIsNone(
+            self.ledger.match_route(
+                "could you search for frozen on disney plus"))
+        # a genuine play frame still recalls fine
+        self.ledger.upsert_interaction(
+            "b" * 36, phrase="play bluey on disney plus",
+            route="task:grammar:media_play", op="bluey",
+            service="disney plus", status="ok")
+        hit = self.ledger.match_route("play bluey on disney plus")
+        self.assertEqual(hit["kind"], "media_play")
+
     def test_match_route_never_replays_episode_args(self):
         # The review's bug: Jaccard matched "season 1 episode 2" to a
         # stored "...episode 1" recipe at 0.875 and served episode 1.

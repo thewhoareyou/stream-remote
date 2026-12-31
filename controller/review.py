@@ -70,7 +70,8 @@ Reply ONLY with a JSON object:
 "disproof_test":"a test that would disprove this",
 "target":"routine kind ONLY: the ONE action the routine automates —
 a single op or intent kind from the cited episodes ('skip_ad',
-'youtube_play'); multi-step routines are not supported yet"}],
+'youtube_play', 'media_play on disney plus'); media actions name
+their service; multi-step routines are not supported yet"}],
 "notes":"optional overall note"}
 """
 
@@ -290,6 +291,7 @@ def group_interactions(rows: list[dict], phrase_key: dict = None) -> list[dict]:
             "interaction_ids": [r["interaction_id"] for r in ep],
             "by_id": {r["interaction_id"]: {
                 "route": r.get("route"), "op": r.get("op"),
+                "service": r.get("service"),
                 "status": r.get("status"),
                 "feedback": r.get("feedback"),
                 "created": r.get("created")} for r in ep},
@@ -371,10 +373,15 @@ def render_report(episodes: list[dict], model_out: str | None) -> str:
              for iid, det in (e.get("by_id") or {}).items()}
 
     def _action_of(iid):
-        route = (by_id.get(iid) or {}).get("route") or ""
-        if route:
-            return route.split(":")[-1].strip().lower()
-        return ((by_id.get(iid) or {}).get("op") or "").strip().lower()
+        """The action a row proves, with its destination — 'media_play
+        on disney plus' and 'media_play on netflix' are different
+        actions, and a media_play is never a media_search."""
+        det = by_id.get(iid) or {}
+        route = (det.get("route") or "")
+        act = (route.split(":")[-1].strip().lower() if route
+               else (det.get("op") or "").strip().lower())
+        svc = det.get("service")
+        return f"{act} on {svc}" if act and svc else act
 
     # Sessions are formed from TIMESTAMPS, not goal grouping — "skip
     # the ad" and "skip this ad" four seconds apart once counted as

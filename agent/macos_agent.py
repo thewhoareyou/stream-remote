@@ -483,13 +483,13 @@ def main():
                     status="unsupported")
     elif kind == "devin":
         r = devin_task(intent["text"])
-    elif kind == "media_play":
+    elif kind in ("media_play", "media_search"):
         svc, q = intent["service"], intent["q"]
         url = intents.SITES[svc]
         _progress(f"opening {svc}")
         subprocess.run(["open", url], timeout=15)
         time.sleep(2)
-        if intent.get("search_only"):
+        if kind == "media_search":
             goal = (f"On {svc}, use its own search to look for "
                     f"{q!r} and leave the results on screen.")
         else:
@@ -508,6 +508,14 @@ def main():
         r = vlm_task("On the YouTube results page, click the first "
                      "video result, then confirm the video is "
                      "actually playing (not paused, not just open).")
+    elif kind == "youtube_search":
+        # An explicit search shows results — it never picks a video.
+        q = intent["q"]
+        url = intents.youtube_search_url(q)
+        _progress(f"opening youtube results for {q!r}")
+        subprocess.run(["open", url], timeout=15)
+        r = _result("results",
+                    f"Showing YouTube results for {q!r}.")
     elif kind == "search":
         q = intent["q"]
         url = intents.google_search_url(q)

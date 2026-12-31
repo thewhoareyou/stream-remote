@@ -41,11 +41,14 @@ class TestIntentOrdering(unittest.TestCase):
                  "elias orkowski"),
                 ("open youtube and play blippi", "blippi"),
                 ("open youtube to play jazz", "jazz"),
-                ("open youtube and watch the news", "the news"),
-                ("open youtube and search for cats", "cats")):
+                ("open youtube and watch the news", "the news")):
             r = intents.parse(t)
             self.assertEqual(r["kind"], "youtube_play", t)
             self.assertEqual(r["q"], q, t)
+        # an explicit search verb yields the search action, not a play
+        r = intents.parse("open youtube and search for cats")
+        self.assertEqual(r["kind"], "youtube_search")
+        self.assertEqual(r["q"], "cats")
 
     def test_filler_words_normalized(self):
         # ASR inserts like 'up'/'please' must not break a pattern —
@@ -91,9 +94,11 @@ class TestIntentOrdering(unittest.TestCase):
     def test_media_play_service_boundaries(self):
         # Round-5: every alias spelling reaches the SAME path — a '+'
         # can't satisfy \b, and terminal punctuation is consumed.
+        # Round-6: punctuation mixes freely with trailing politeness.
         for t in ("open bluey on disney+",
                   "open bluey on disney plus.",
                   "open bluey on disneyplus",
+                  "open bluey on disney+, please",
                   "open disney+ and play bluey"):
             r = intents.parse(t)
             self.assertEqual(r["kind"], "media_play", t)
@@ -106,14 +111,27 @@ class TestIntentOrdering(unittest.TestCase):
         self.assertIsNone(intents.service_key("disneyland"))
 
     def test_media_play_search_is_not_autoplay(self):
-        # 'search for X on S' must show results, not play a guess
+        # search and play are DISTINCT kinds end-to-end — a flag was
+        # dropped at recall once and a learned search began playback
         r = intents.parse("search for bluey on disney plus")
-        self.assertEqual(r["kind"], "media_play")
-        self.assertTrue(r["search_only"])
+        self.assertEqual(r["kind"], "media_search")
+        self.assertEqual(r["q"], "bluey")
+        self.assertEqual(r["service"], "disney plus")
         r = intents.parse("find bluey on netflix")
-        self.assertTrue(r.get("search_only"))
+        self.assertEqual(r["kind"], "media_search")
         r = intents.parse("play bluey on hulu")
-        self.assertNotIn("search_only", r)
+        self.assertEqual(r["kind"], "media_play")
+
+    def test_youtube_search_shows_results_not_a_click(self):
+        # 'search for X on youtube' opens results and STOPS — no
+        # first-result click for an explicit search
+        r = intents.parse("search for bluey on youtube")
+        self.assertEqual(r["kind"], "youtube_search")
+        self.assertEqual(r["q"], "bluey")
+        r = intents.parse("open youtube and search for bluey")
+        self.assertEqual(r["kind"], "youtube_search")
+        r = intents.parse("open youtube and play bluey")
+        self.assertEqual(r["kind"], "youtube_play")
 
     def test_titles_ending_in_politeness_words_survive(self):
         # Round-5: a delimited title is verbatim — 'I Want to Thank

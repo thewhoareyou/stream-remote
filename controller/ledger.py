@@ -118,6 +118,14 @@ def _slot(tokens: list, arg: list) -> list:
             if tokens[i:i + n] == arg]
 
 
+def _search_frame(frame_tokens: list) -> bool:
+    """True when a recipe's frame (the tokens around the arg slot)
+    says 'search'/'find' — detects media_play rows written before
+    search and play became distinct actions, whose true action can't
+    be established."""
+    return any(w in ("search", "find", "look") for w in frame_tokens)
+
+
 def _bucket(ts: float) -> float:
     return ts - (ts % _BUCKET_S)
 
@@ -278,18 +286,26 @@ class Ledger:
             parts = route.split(":")
             if len(parts) != 3 or not op or "[" in phr:
                 continue
-            if parts[2] == "media_play" and not svc:
+            if parts[2] in ("media_play", "media_search") and not svc:
                 continue  # pre-service-column row — can't verify it
-            param = "q" if parts[2] in ("youtube_play", "search",
-                                        "media_play") else "thing"
-            if " ".join(phr.lower().split()) == new_verbatim:
-                hit = {"kind": parts[2], param: op, "src": iid}
-                if parts[2] == "media_play":
-                    hit["service"] = svc
-                return hit
+            param = "q" if parts[2] in ("youtube_play", "youtube_search",
+                                        "search", "media_play",
+                                        "media_search") else "thing"
             st = [n for n, _ in _edge_strip(_scan(phr)[1])]
             onorm = [n for n, _ in _scan(op)[1]]
             slots = _slot(st, onorm)
+            if (len(slots) == 1 and parts[2] == "media_play"
+                    and _search_frame(
+                        st[:slots[0]] + st[slots[0] + len(onorm):])):
+                # A media_play row whose stored frame says 'search'/
+                # 'find' was written before the actions split — its
+                # action can't be established, so it never recalls.
+                continue
+            if " ".join(phr.lower().split()) == new_verbatim:
+                hit = {"kind": parts[2], param: op, "src": iid}
+                if parts[2] in ("media_play", "media_search"):
+                    hit["service"] = svc
+                return hit
             if len(slots) != 1:
                 continue
             i = slots[0]
@@ -306,7 +322,7 @@ class Ledger:
             w1 = new_core[len(pre) + mid - 1][1]
             arg = " ".join(new_words[w0:w1 + 1])
             hit = {"kind": parts[2], param: arg, "src": iid}
-            if parts[2] == "media_play":
+            if parts[2] in ("media_play", "media_search"):
                 hit["service"] = svc
             return hit
         return None
@@ -330,13 +346,15 @@ class Ledger:
     def interactions_since(self, seconds: float):
         with self._lock:
             rows = self._conn.execute(
-                "SELECT interaction_id, phrase, route, op, status, code,"
-                " message, attempts, feedback, created FROM interactions"
+                "SELECT interaction_id, phrase, route, op, service, status,"
+                " code, message, attempts, feedback, created"
+                " FROM interactions"
                 " WHERE created > ? ORDER BY created",
                 (time.time() - seconds,)).fetchall()
-        return [dict(zip(("interaction_id", "phrase", "route", "op", "status",
-                          "code", "message", "attempts", "feedback",
-                          "created"), r)) for r in rows]
+        return [dict(zip(("interaction_id", "phrase", "route", "op",
+                          "service", "status", "code", "message",
+                          "attempts", "feedback", "created"), r))
+                for r in rows]
 
     def last_activity_ts(self) -> float:
         """Latest command/task activity — utterance logging alone is passive."""

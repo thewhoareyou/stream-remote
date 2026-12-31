@@ -328,7 +328,22 @@ def try_intent(m, intent):
                 "message": "Which video should I play on YouTube?"}
     if kind == "youtube_play":
         return recipe_youtube(m, intent["q"])
-    if kind == "media_play":
+    if kind == "youtube_search":
+        # An explicit search shows results — it never picks a video.
+        q = intent["q"]
+        _progress(f"opening youtube results for {q!r}")
+        m.nav(intents.youtube_search_url(q))
+        time.sleep(2)
+        ok = m.eval(
+            "const d=arguments[arguments.length-1];"
+            "d(!!document.querySelector('ytd-video-renderer "
+            "a#video-title-link, a#video-title-link'));")
+        if not ok:
+            return {"status": "unknown", "code": "no_results",
+                    "message": "Search opened but no results loaded."}
+        return {"status": "ok", "code": "results",
+                "message": f"Showing YouTube results for {q!r}."}
+    if kind in ("media_play", "media_search"):
         # Title resolved separately from the service — the service is
         # a known alias, the title goes through the app's own UI.
         svc, q = intent["service"], intent["q"]
@@ -336,9 +351,7 @@ def try_intent(m, intent):
         _progress(f"opening {svc}")
         m.nav(url)
         time.sleep(3)
-        if intent.get("search_only"):
-            # An explicit "search for X on S" shows results — it does
-            # not autoplay a guess.
+        if kind == "media_search":
             goal = (f"On {svc}, use its own search to look for "
                     f"{q!r} and leave the results on screen.")
         else:

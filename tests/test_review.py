@@ -226,7 +226,7 @@ class TestReport(unittest.TestCase):
 
     @staticmethod
     def _ep(iids, route="task:x", ops=None, corrections=0,
-            statuses=None, first=1.0, span=1.0):
+            statuses=None, first=1.0, span=1.0, service=None):
         """Synthetic episode; `first`+`span` place the rows in time so
         session-building (>600s gap = new session) can be exercised."""
         statuses = statuses or ["ok:x"] * len(iids)
@@ -237,6 +237,7 @@ class TestReport(unittest.TestCase):
                 "statuses": statuses, "user_corrections": corrections,
                 "ops": [o for o in ops if o],
                 "by_id": {i: {"route": route, "op": ops[k],
+                              "service": service,
                               "status": statuses[k].split(":")[0],
                               "feedback": ("wrong" if corrections
                                            else None),
@@ -396,6 +397,37 @@ class TestReport(unittest.TestCase):
                '"disproof_test":"t"}]}')
         report = review.render_report(eps, out)
         self.assertIn("Held back", report)
+
+    def test_routine_target_names_the_service(self):
+        # Round-6: successful searches on disney+ and netflix 15 min
+        # apart must NOT evidence 'play bluey on disney plus' — the
+        # target names action AND service, and searches are a
+        # different action entirely.
+        i1, i2 = "a" * 36, "b" * 36
+        eps = [self._ep([i1], route="task:grammar:media_search",
+                        ops=["bluey"], service="disney plus"),
+               self._ep([i2], route="task:grammar:media_search",
+                        ops=["frozen"], service="netflix",
+                        first=900.0)]
+        out = ('{"recommendations":[{"kind":"routine","summary":"s",'
+               '"target":"media_play on disney plus","evidence":["'
+               + i1 + '","' + i2 + '"],"proposed_change":"p",'
+               '"never":"n","disproof_test":"t"}]}')
+        self.assertIn("Held back", review.render_report(eps, out))
+        # two real media_play sessions on disney+ DO evidence it
+        eps = [self._ep([i1], route="task:grammar:media_play",
+                        ops=["bluey"], service="disney plus"),
+               self._ep([i2], route="task:grammar:media_play",
+                        ops=["arthur"], service="disney plus",
+                        first=900.0)]
+        self.assertIn("[routine] s", review.render_report(eps, out))
+        # and a bare 'media_play' target no longer matches serviced
+        # rows — the service is part of the action
+        out = ('{"recommendations":[{"kind":"routine","summary":"s",'
+               '"target":"media_play","evidence":["' + i1 + '","' + i2
+               + '"],"proposed_change":"p","never":"n",'
+               '"disproof_test":"t"}]}')
+        self.assertIn("Held back", review.render_report(eps, out))
 
 
 if __name__ == "__main__":

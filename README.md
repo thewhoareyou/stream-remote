@@ -44,6 +44,22 @@ Things people say to it:
 Missed phrases get logged host-side so the grammar evolves toward how
 you actually talk.
 
+<p align="center">
+  <img src="docs/screenshots/remote.png" width="230" alt="Remote — buttons and mic"/>
+  <img src="docs/screenshots/listen.png" width="230" alt="Listen — tap to record"/>
+  <img src="docs/screenshots/hosts.png" width="230" alt="Hosts — paired machines"/>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/tofu.png" width="300" alt="Trust & pair — self-signed cert fingerprint"/>
+  <img src="docs/screenshots/command-result.png" width="300" alt="A command reports what actually happened"/>
+</p>
+
+*Real captures, not mockups: the remote screen, tap-to-talk listen,
+per-host management, the trust-on-first-use cert dialog you get on a
+plain LAN (no tailscale needed), and an honest result — that host had no
+managed browser connected, and the app says so.*
+
 ## Set up (~10 minutes)
 
 ```bash

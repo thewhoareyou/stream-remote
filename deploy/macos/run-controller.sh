@@ -10,5 +10,8 @@ if [ -n "${STREAM_REMOTE_TLS_CERT:-}" ] && [ -n "${STREAM_REMOTE_TLS_KEY:-}" ]; 
     TLS_ARGS=(--ssl-certfile "$STREAM_REMOTE_TLS_CERT"
               --ssl-keyfile "$STREAM_REMOTE_TLS_KEY")
 fi
+# ${arr[@]:+${arr[@]}} — bash 3.2 (macOS system bash) treats expanding an
+# EMPTY array under `set -u` as unbound; the :+ guard expands to nothing.
 exec "$REPO/.venv/bin/python" -m uvicorn app:app \
-    --host "${STREAM_REMOTE_BIND:-127.0.0.1}" --port 8787 "${TLS_ARGS[@]}"
+    --host "${STREAM_REMOTE_BIND:-127.0.0.1}" --port 8787 \
+    ${TLS_ARGS[@]:+${TLS_ARGS[@]}}

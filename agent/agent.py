@@ -15,17 +15,16 @@ Env:
   STREAM_REMOTE_MODEL    pointer model (default ahmadwaqar/holo-3.1:4b)
 """
 import base64
-import http.client
 import json
 import os
 import re
 import socket
-import ssl
 import sys
 import time
 import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import common
 import intents
 
 OLLAMA = os.environ.get("STREAM_REMOTE_OLLAMA", "http://127.0.0.1:11434")
@@ -98,11 +97,6 @@ its domain (e.g. youtube.com) instead of hunting for shortcut icons or
 tiles — about: pages ignore page clicks entirely; the browser toolbar
 and address bar are never clickable (use navigate); click the center
 of the target; when the goal is visibly achieved, reply done."""
-
-VERIFY_SYS = ("Look at the screenshot. Reply ONLY with "
-              "{\"done\":true,\"message\":\"what was achieved, "
-              "in <=8 words\"} if the goal is visibly achieved, "
-              "otherwise {\"done\":false}.")
 
 
 # ---------- marionette ----------
@@ -266,41 +260,14 @@ class Marionette:
 
 # ---------- ollama ----------
 
-def ollama_chat(messages, model=MODEL):
-    m = re.match(r"(https?)://([^/:]+)(?::(\d+))?", OLLAMA)
-    scheme, host, port = m.group(1), m.group(2), int(m.group(3) or 443)
-    conn = (http.client.HTTPSConnection if scheme == "https"
-            else http.client.HTTPConnection)(
-        host, port, timeout=240,
-        **({"context": ssl.create_default_context()}
-           if scheme == "https" else {}))
-    body = json.dumps({
-        "model": model, "stream": False, "format": "json",
-        "options": {"temperature": 0, "num_ctx": 4096},
-        "messages": messages}).encode()
-    # skip_host: Ollama 403s/404s on non-localhost Host headers, and
-    # conn.request() would otherwise also auto-add the tailnet host.
-    conn.putrequest("POST", "/api/chat", skip_host=True)
-    conn.putheader("Host", "localhost:11434")
-    conn.putheader("Content-Type", "application/json")
-    conn.putheader("Content-Length", str(len(body)))
-    conn.endheaders(body)
-    resp = conn.getresponse()
-    data = resp.read()
-    conn.close()
-    if resp.status != 200:
-        raise RuntimeError(f"ollama {resp.status}: {data[:200]!r}")
-    return json.loads(data)["message"]["content"]
-
-
 def classify_intent(text):
     """Small-model fuzzy route: on a grammar miss, the local model maps
     the utterance into the FIXED intent enum only — it can never invent
     an action. Anything odd falls through to the VLM tier unchanged."""
     try:
-        out = ollama_chat([
+        out = common.ollama_chat([
             {"role": "system", "content": intents.CLASSIFY_SYS},
-            {"role": "user", "content": text}])
+            {"role": "user", "content": text}], OLLAMA, MODEL)
     except Exception:
         return None
     return intents.parse_classify_reply(out)
@@ -415,142 +382,60 @@ def try_intent(m, intent):
 
 # ---------- VLM loop ----------
 
+class _Driver:
+    """common.vlm_task driver: Firefox via marionette. Actions limited
+    to what marionette can express inside the content viewport."""
+    SYS = SYS
+    ollama = OLLAMA
+    model = MODEL
+
+    def __init__(self, m):
+        self.m = m
+
+    def shot(self):
+        return self.m.shot_b64()
+
+    def guard_key(self):
+        return self.m.url()
+
+    def context(self, key):
+        return f"Current URL: {key}\n"
+
+    def act(self, act):
+        a = act.get("action")
+        if a == "click":
+            self.m.click_norm(int(act.get("x", 500)),
+                              int(act.get("y", 500)))
+        elif a == "navigate" and isinstance(act.get("url"), str):
+            u = act["url"]
+            if not u.startswith("http"):
+                u = "https://" + u
+            self.m.nav(u)
+        elif a == "type" and isinstance(act.get("text"), str):
+            self.m.type_text(act["text"])
+        elif a == "key":
+            self.m.key(str(act.get("key", "enter")))
+        elif a == "scroll":
+            self.m.scroll(int(act.get("dy", 400)))
+        else:
+            return False
+        return True
+
+    def progress(self, line):
+        _progress(line)
+
+    def log(self, rec):
+        _transcript(rec)
+
+
 def vlm_task(m, goal):
     _progress(f"asking the agent: {goal[:60]}")
-    history = []
-    start = time.time()
-    spend = _SPEND
-    spend.update({"shot": 0.0, "model": 0.0, "act": 0.0, "verify": 0.0})
-    next_shot = next_shot_url = next_shot_t = None
-    for step in range(MAX_STEPS):
-        if time.time() - start > STEP_TIMEOUT:
-            return _finish({"status": "unknown", "code": "timeout",
-                            "message": "Ran out of time mid-task."})
-        t0 = time.time()
-        try:
-            cur_url = m.url()
-            fresh = (next_shot is not None
-                     and cur_url == next_shot_url
-                     and time.time() - next_shot_t < 2.0)
-            if fresh:
-                shot = next_shot
-            else:
-                shot = m.shot_b64()
-                # A navigation can complete during the capture itself —
-                # read the URL after it so the prompt names the page the
-                # model is actually looking at.
-                cur_url = m.url()
-        except Exception as e:
-            return _finish({"status": "unknown", "code": "shot_failed",
-                            "message": f"Screenshot failed: {e}"})
-        next_shot = next_shot_url = next_shot_t = None
-        t_shot = time.time()
-        spend["shot"] += t_shot - t0
-        msg = [{"role": "system", "content": SYS},
-               {"role": "user",
-                "content": (f"Goal: {goal}\n"
-                            f"Current URL: {cur_url}\n"
-                            f"Actions so far: {json.dumps(history) or '[]'}"
-                            "\nReply with ONE JSON action."),
-                "images": [shot]}]
-        try:
-            raw = ollama_chat(msg)
-        except Exception as e:
-            return _finish({"status": "unknown", "code": "model_failed",
-                            "message": f"Pointer model failed: {e}"})
-        t_model = time.time()
-        spend["model"] += t_model - t_shot
-        try:
-            act = json.loads(raw.strip().removeprefix("```json")
-                             .removesuffix("```").strip())
-        except Exception:
-            act = {"action": "fail",
-                   "message": f"unparsable reply: {raw[:120]}"}
-        action = act.get("action")
-        history.append(action)
-        why = act.get("why")
-        _progress(f"step {step + 1}: {action}"
-                  + (f" — {why}" if why else ""))
-        _transcript({"goal": goal, "step": step + 1, "action": act,
-                     "err": None, "t": round(time.time() - start, 1),
-                     "ms": {"shot": round((t_shot - t0) * 1000),
-                            "model": round((t_model - t_shot) * 1000)}})
-        try:
-            if action == "click":
-                m.click_norm(int(act.get("x", 500)),
-                             int(act.get("y", 500)))
-            elif action == "navigate" and isinstance(act.get("url"), str):
-                u = act["url"]
-                if not u.startswith("http"):
-                    u = "https://" + u
-                m.nav(u)
-            elif action == "type" and isinstance(act.get("text"), str):
-                m.type_text(act["text"])
-            elif action == "key":
-                m.key(str(act.get("key", "enter")))
-            elif action == "scroll":
-                m.scroll(int(act.get("dy", 400)))
-            elif action == "done":
-                return _finish({"status": "ok", "code": "task_done",
-                                "message": str(act.get("message")
-                                               or "Done.")})
-            elif action == "fail":
-                return _finish({"status": "unsupported",
-                                "code": "task_failed",
-                                "message": str(act.get("message")
-                                               or "Failed.")})
-            else:
-                history[-1] = f"unknown:{action}"
-        except Exception as e:
-            history[-1] = f"{action}:ERR {e}"
-        finally:
-            spend["act"] += time.time() - t_model
-        # Verify only after consequential actions (click/key) —
-        # type/scroll/navigate rarely complete a goal and each check
-        # costs a model call.
-        if action in ("click", "key"):
-            time.sleep(1.0)
-            tv = time.time()
-            try:
-                shot2 = m.shot_b64()
-                shot2_url = m.url()
-                shot2_t = time.time()
-                v = ollama_chat([
-                    {"role": "system", "content": VERIFY_SYS},
-                    {"role": "user",
-                     # No "just did X" — knowing what was attempted
-                     # primes the model to agree. Judge goal vs frame
-                     # only.
-                     "content": f"Goal: {goal}",
-                     "images": [shot2]}])
-                spend["verify"] += time.time() - tv
-                vv = json.loads(v.strip().removeprefix("```json")
-                                .removesuffix("```").strip())
-                _transcript({"step": step + 1, "verify": vv,
-                             "ms": {"verify": round(
-                                 (time.time() - tv) * 1000)}})
-                # The just-verified frame is still current — reuse it as
-                # the next step's shot. Identity is recorded at capture
-                # time: a navigation completing during the verify call
-                # would otherwise pair a new URL with an old frame.
-                next_shot, next_shot_url, next_shot_t = (
-                    shot2, shot2_url, shot2_t)
-                if vv.get("done"):
-                    return _finish({"status": "ok", "code": "task_done",
-                                    "message": str(vv.get("message")
-                                                   or "Done.")})
-            except Exception:
-                pass
-        # same action 3x in a row = stuck in a loop — report honestly,
-        # NOT as success (a stuck loop is not a verified completion)
-        if len(history) >= 3 and history[-3:] == [action] * 3:
-            return _finish({"status": "unknown", "code": "stuck",
-                            "message": f"Kept repeating "
-                                       f"'{json.dumps(act)[:60]}' "
-                                       "without progress."})
-        time.sleep(0.2)
-    return _finish({"status": "unknown", "code": "step_cap",
-                    "message": "Hit the step cap without finishing."})
+    r, spend = common.vlm_task(_Driver(m), goal, max_steps=MAX_STEPS,
+                               step_timeout=STEP_TIMEOUT)
+    for k, v in spend.items():
+        if k != "elapsed":
+            _SPEND[k] = _SPEND.get(k, 0.0) + v
+    return _finish(r)
 
 
 def run(text):

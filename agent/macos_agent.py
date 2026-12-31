@@ -17,12 +17,10 @@ Env:
 
 import base64
 import difflib
-import http.client
 import json
 import os
 import re
 import sqlite3
-import ssl
 import subprocess
 import sys
 import tempfile
@@ -30,6 +28,7 @@ import time
 import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import common
 import intents
 import macos_helper
 
@@ -324,13 +323,6 @@ include "why" naming the intended target (e.g. "first video
 thumbnail", "search box"); when the goal is visibly achieved,
 reply done."""
 
-VERIFY_SYS = ("Look at the screenshot. Reply ONLY with "
-              "{\"done\":true,\"message\":\"what was achieved, "
-              "in <=8 words\"} if the goal is visibly achieved — "
-              "for playback goals that means a video actually "
-              "playing, not just a page open or a paused frame — "
-              "otherwise {\"done\":false}.")
-
 TRANSCRIPT = os.path.join(
     os.environ.get("XDG_RUNTIME_DIR")
     or os.path.join(tempfile.gettempdir(), f"stream-remote-{os.getuid()}"),
@@ -346,17 +338,6 @@ def _step_log(rec):
             f.write(json.dumps(rec) + "\n")
     except OSError:
         pass
-
-
-def _png_size(b64):
-    """PNG IHDR width/height — the helper captures at 1:1 points, so
-    these are also the click coordinate space."""
-    import struct
-    raw = base64.b64decode(b64)
-    if raw[:8] != b"\x89PNG\r\n\x1a\n":
-        return {"w": 1440, "h": 900}
-    w, h = struct.unpack(">II", raw[16:24])
-    return {"w": w, "h": h}
 
 
 _SHOT_SIZE = {"w": 1440, "h": 900}
@@ -377,7 +358,7 @@ def shot_b64():
             "capture failed — Screen Recording grant missing for "
             "streamremote-helper" if r.get("err") ==
             "no_screen_recording" else f"helper: {r.get('err')}")
-    _SHOT_SIZE = _png_size(r["png"])
+    _SHOT_SIZE = common.png_size(r["png"])
     # The pointer model only needs to point — a narrower frame means
     # proportionally fewer vision tokens and faster prompt eval.
     # Normalized 0-1000 coords still map to the real display.
@@ -421,155 +402,72 @@ def scroll(dy):
     _helper({"op": "scroll", "dy": int(dy)})
 
 
-def ollama_chat(messages, model=MODEL):
-    m = re.match(r"(https?)://([^/:]+)(?::(\d+))?", OLLAMA)
-    scheme, host, port = m.group(1), m.group(2), int(m.group(3) or 443)
-    conn = (http.client.HTTPSConnection if scheme == "https"
-            else http.client.HTTPConnection)(
-        host, port, timeout=90,
-        **({"context": ssl.create_default_context()}
-           if scheme == "https" else {}))
-    body = json.dumps({
-        "model": model, "stream": False, "format": "json",
-        "options": {"temperature": 0, "num_ctx": 4096},
-        "messages": messages}).encode()
-    conn.putrequest("POST", "/api/chat", skip_host=True)
-    conn.putheader("Host", "localhost:11434")
-    conn.putheader("Content-Type", "application/json")
-    conn.putheader("Content-Length", str(len(body)))
-    conn.endheaders(body)
-    r = conn.getresponse()
-    data = json.loads(r.read())
-    conn.close()
-    if r.status != 200:
-        raise RuntimeError(f"ollama {r.status}: {data}")
-    return data["message"]["content"]
-
-
 def classify_intent(text):
     """Small-model fuzzy route: on a grammar miss, the local model maps
     the utterance into the FIXED intent enum only — it can never invent
     an action. Anything odd falls through to the VLM tier unchanged.
     Shared grammar lives in intents.py — this file only owns the call."""
     try:
-        out = ollama_chat([
+        out = common.ollama_chat([
             {"role": "system", "content": intents.CLASSIFY_SYS},
-            {"role": "user", "content": text}])
+            {"role": "user", "content": text}], OLLAMA, MODEL)
     except Exception:
         return None
     return intents.parse_classify_reply(out)
 
 
-def _parse_action(raw):
-    return json.loads(raw.strip().removeprefix("```json")
-                      .removesuffix("```").strip())
+class _Driver:
+    """common.vlm_task driver: whole-desktop via streamremote-helper.
+    Clicks are native — the urlbar and chrome ARE reachable (unlike
+    marionette), and there is no URL to guard frame reuse on."""
+    SYS = VLM_SYS
+    ollama = OLLAMA
+    model = MODEL
+
+    def shot(self):
+        return shot_b64()
+
+    def guard_key(self):
+        return None
+
+    def context(self, key):
+        return ""
+
+    def act(self, act):
+        a = act.get("action")
+        if a == "click":
+            click_norm(act.get("x", 500), act.get("y", 500), _SHOT_SIZE)
+        elif a == "type" and isinstance(act.get("text"), str):
+            type_text(act["text"])
+        elif a == "key":
+            key_press(str(act.get("key", "enter")))
+        elif a == "scroll":
+            scroll(act.get("dy", 400))
+        else:
+            return False
+        return True
+
+    def progress(self, line):
+        _progress(line)
+
+    def log(self, rec):
+        _step_log(rec)
+
+
+_DRV = _Driver()
 
 
 def vlm_task(goal):
     _progress(f"asking the agent: {goal[:60]}")
-    start = time.time()
-    task_id = int(start)
-    history = []
-
-    def _finish(result):
-        _step_log({"task": task_id, "goal": goal, "done": True,
-                   "result": result, "elapsed": time.time() - start})
-        return result
-    pending_shot = None  # (b64, ts) — verify shot reused as next step's
-    for step in range(MAX_STEPS):
-        if time.time() - start > STEP_TIMEOUT:
-            return _finish({"status": "unknown", "code": "timeout",
-                            "message": "Ran out of time mid-task."})
-        try:
-            if pending_shot and time.time() - pending_shot[1] < 2.0:
-                shot = pending_shot[0]
-            else:
-                shot = shot_b64()
-            size = _SHOT_SIZE
-            pending_shot = None
-        except Exception as e:
-            return _finish({"status": "unknown", "code": "shot_failed",
-                            "message": f"Screenshot failed: {e}"})
-        msg = [{"role": "system", "content": VLM_SYS},
-               {"role": "user",
-                "content": (f"Goal: {goal}\n"
-                            f"Actions so far: {json.dumps(history) or '[]'}"
-                            "\nReply with ONE JSON action."),
-                "images": [shot]}]
-        try:
-            raw = ollama_chat(msg)
-        except Exception as e:
-            return _finish({"status": "unknown", "code": "model_failed",
-                            "message": f"Pointer model failed: {e}"})
-        try:
-            act = _parse_action(raw)
-        except Exception:
-            act = {"action": "fail",
-                   "message": f"unparsable reply: {raw[:120]}"}
-        action = act.get("action")
-        history.append(action)
-        detail = act.get("why") or act.get("message") or json.dumps(
-            {k: v for k, v in act.items() if k != "action"})[:80]
-        _progress(f"step {step + 1}: {action} — {detail}")
-        err = None
-        try:
-            if action == "click":
-                click_norm(act.get("x", 500), act.get("y", 500), size)
-            elif action == "type" and isinstance(act.get("text"), str):
-                type_text(act["text"])
-            elif action == "key":
-                key_press(str(act.get("key", "enter")))
-            elif action == "scroll":
-                scroll(act.get("dy", 400))
-            elif action == "done":
-                return _finish({"status": "ok", "code": "task_done",
-                                "message": str(act.get("message")
-                                               or "Done.")})
-            elif action == "fail":
-                return _finish({"status": "unsupported",
-                                "code": "task_failed",
-                                "message": str(act.get("message")
-                                               or "Failed.")})
-            else:
-                history[-1] = f"unknown:{action}"
-        except Exception as e:
-            err = str(e)
-            history[-1] = f"{action}:ERR {e}"
-        _step_log({"task": task_id, "goal": goal, "step": step + 1,
-                   "action": act, "err": err,
-                   "t": time.time() - start})
-        # Verify only where it pays: clicks/keys change the world;
-        # type/scroll are mechanical, and a verify call costs as much
-        # as the action itself.
-        if action not in ("click", "key"):
-            continue
-        time.sleep(1.0)
-        try:
-            # No "just did X" — knowing what was attempted primes the
-            # model to agree. Judge goal vs frame only; the frame then
-            # becomes the next step's shot (fetched ~0.2s ago anyway).
-            pending_shot = (shot_b64(), time.time())
-            v = ollama_chat([
-                {"role": "system", "content": VERIFY_SYS},
-                {"role": "user", "content": f"Goal: {goal}",
-                 "images": [pending_shot[0]]}])
-            vv = _parse_action(v)
-            _step_log({"task": task_id, "step": step + 1,
-                       "verify": vv})
-            if vv.get("done"):
-                return _finish({"status": "ok", "code": "task_done",
-                                "message": str(vv.get("message")
-                                               or "Done.")})
-        except Exception:
-            pass
-        if len(history) >= 3 and history[-3:] == [action] * 3:
-            return _finish({"status": "unknown", "code": "stuck",
-                            "message": f"Kept repeating "
-                                       f"'{json.dumps(act)[:60]}' "
-                                       "without progress."})
-        time.sleep(0.2)
-    return _finish({"status": "unknown", "code": "step_cap",
-                    "message": "Hit the step cap without finishing."})
+    task_id = int(time.time())
+    r, spend = common.vlm_task(_DRV, goal, max_steps=MAX_STEPS,
+                               step_timeout=STEP_TIMEOUT)
+    if _INTERACTION:
+        r["interaction"] = _INTERACTION
+    r["timing_ms"] = {k: round(v * 1000) for k, v in spend.items()}
+    _step_log({"task": task_id, "goal": goal, "done": True,
+               "result": r, "elapsed": spend.get("elapsed")})
+    return r
 
 
 def main():

@@ -122,7 +122,21 @@ def _rp(s, b):
 
 class Marionette:
     def __init__(self):
-        self.s = socket.create_connection((HOST, PORT), timeout=10)
+        # A task can arrive seconds after a browser (re)launch — the
+        # marionette port only accepts once Firefox is fully up. Retry
+        # connects for a while before declaring it unreachable.
+        self.s = None
+        err = None
+        for _ in range(60):
+            try:
+                self.s = socket.create_connection((HOST, PORT),
+                                                  timeout=10)
+                break
+            except OSError as e:
+                err = e
+                time.sleep(1)
+        if self.s is None:
+            raise err or ConnectionError("marionette unreachable")
         self.s.settimeout(60)
         self.b = b""
         self.mid = 0

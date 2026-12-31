@@ -464,6 +464,19 @@ async def task(req: Request, login=Depends(auth)):
         return _err(409, "rejected", "busy",
                     "Another operation is in flight.")
 
+    # The agent drives the managed browser too — if it isn't up, launch
+    # it exactly the way nav commands do before spending a task on an
+    # unreachable marionette port.
+    if not bridge.connected:
+        await _launch_browser()
+        for _ in range(30):
+            if bridge.connected:
+                break
+            await asyncio.sleep(0.5)
+    if not bridge.connected:
+        return _err(503, "unavailable", "browser_unavailable",
+                    "Firefox is not connected to the controller.")
+
     global _last_activity
     _last_activity = time.time()
     ledger.bump_activity("task")

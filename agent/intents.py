@@ -36,11 +36,12 @@ _DEVIN = (re.compile(r"\bdevin\b", re.I),
           re.compile(r"\b(?:conversation|session|thread)\b", re.I))
 _SITE_TAIL = re.compile(r"\s+(?:website|site)$", re.I)
 
-# Filler ASR inserts that must not break a pattern: "open UP youtube",
-# "PLEASE play". Articles stay — they carry meaning inside titles
-# ("the a team" != "team").
+# Filler ASR inserts that must not break a pattern: "PLEASE play".
+# "up" is NOT filler — stripping it broke "look up X"; "open up
+# youtube" is tolerated by the _YT pattern itself. Articles also
+# stay — they carry meaning inside titles ("the a team" != "team").
 _FILLER = re.compile(
-    r"\b(?:please|kindly|just|actually|basically|up|hey|um|uh)\b", re.I)
+    r"\b(?:please|kindly|just|actually|basically|hey|um|uh)\b", re.I)
 
 
 def _norm(t):

@@ -257,8 +257,10 @@ async function act(op, args) {
   }
 
   if (op === "next_episode" || op === "skip_intro") {
+    // No bare "skip" fallback — it matches Skip AD and "skip
+    // navigation" links. Only the labeled intro control counts.
     const names = op === "next_episode"
-      ? ["next episode"] : ["skip intro", "skip"];
+      ? ["next episode"] : ["skip intro"];
     const btn = byAccName(names);
     if (!btn)
       return { status: "unsupported",
@@ -293,8 +295,16 @@ async function act(op, args) {
     await new Promise((r) => setTimeout(r, 600));
     if (!adShowing()) {
       const v2 = primaryVideo();
-      if (v2 && !v2.paused
-          && await advancing(v2, Math.min(1600, remain() || 1600)))
+      const resumed = v2 && !v2.paused
+        && await advancing(v2, Math.min(1600, remain() || 1600));
+      // The sample window is long enough for a SECOND ad to start —
+      // recheck after it; 'skipped' while observed.ad=true was a real
+      // false-success report.
+      if (adShowing())
+        return { status: "unknown", code: "ad_continues",
+          message: "A second ad started after the skip.",
+          observed: obs() };
+      if (resumed)
         return { status: "ok", code: "skipped",
           message: "Ad skipped.", observed: obs() };
       return { status: "unknown", code: "skip_unverified",

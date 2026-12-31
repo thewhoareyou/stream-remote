@@ -92,7 +92,7 @@ def quiet_slot_hour(buckets: list[dict], now: float = None) -> int:
         ts = b["bucket"]
         h = int(time.strftime("%H", time.localtime(ts)))
         if h in hours:
-            hours[h] += b["commands"] + b["tasks"]
+            hours[h] += b["commands"] + b["tasks"] + b.get("playback", 0)
     return min(hours.items(), key=lambda kv: kv[1])[0]
 
 
@@ -334,6 +334,23 @@ def call_review_model(prompt: str) -> str | None:
         conn.close()
 
 
+def _verify_evidence(rec: dict, valid_ids: set) -> tuple[list, int]:
+    """Split a recommendation's evidence into reasons and interaction
+    ids; ids the episodes don't contain are model confabulation —
+    dropped. Returns (kept items, verified-id count)."""
+    uuidish = re.compile(r"^[0-9a-fA-F-]{36}$")
+    kept, verified = [], 0
+    for item in rec.get("evidence") or []:
+        s = str(item)
+        if uuidish.match(s):
+            if s in valid_ids:
+                kept.append(s)
+                verified += 1
+        else:
+            kept.append(s)
+    return kept, verified
+
+
 def render_report(episodes: list[dict], model_out: str | None) -> str:
     day = time.strftime("%Y-%m-%d")
     lines = [f"# Stream Remote — off-hours review ({day})", ""]
@@ -341,6 +358,7 @@ def render_report(episodes: list[dict], model_out: str | None) -> str:
         lines.append("No interactions in the lookback window — "
                      "night skipped.")
         return "\n".join(lines)
+    valid_ids = {iid for e in episodes for iid in e["interaction_ids"]}
     lines.append(f"Episodes reviewed: {len(episodes)} "
                  f"({sum(e['episode_size'] for e in episodes)} interactions)")
     lines.append("")
@@ -354,16 +372,30 @@ def render_report(episodes: list[dict], model_out: str | None) -> str:
         except Exception:
             recs = None
         if recs and isinstance(recs.get("recommendations"), list):
-            for i, r in enumerate(recs["recommendations"][:MAX_RECS], 1):
+            demoted = []
+            i = 0
+            for r in recs["recommendations"]:
+                if i >= MAX_RECS:
+                    break
+                kept, verified = _verify_evidence(r, valid_ids)
+                # A routine is a standing recipe — one session's worth
+                # of evidence isn't enough to recommend automating it.
+                if r.get("kind") == "routine" and verified < 2:
+                    demoted.append(r.get("summary") or "(routine rec)")
+                    continue
+                i += 1
                 lines.append(f"## {i}. [{r.get('kind','?')}] "
                              f"{r.get('summary','')}")
                 for k in ("proposed_change", "never", "disproof_test"):
                     if r.get(k):
                         lines.append(f"- **{k}:** {r[k]}")
-                if r.get("evidence"):
-                    lines.append(f"- **evidence:** "
-                                 f"{', '.join(map(str, r['evidence']))}")
+                if kept:
+                    lines.append(f"- **evidence:** {', '.join(kept)}")
                 lines.append("")
+            for s in demoted:
+                lines.append(f"Held back: {s} — routine recommendation "
+                             "lacked two independent sessions of "
+                             "verifiable evidence.")
             if recs.get("notes"):
                 lines.append(f"Notes: {recs['notes']}")
         else:

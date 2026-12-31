@@ -43,19 +43,35 @@ CREATE TABLE IF NOT EXISTS activity_buckets (
     bucket    REAL PRIMARY KEY,
     commands  INTEGER NOT NULL DEFAULT 0,
     tasks     INTEGER NOT NULL DEFAULT 0,
-    utterances INTEGER NOT NULL DEFAULT 0
+    utterances INTEGER NOT NULL DEFAULT 0,
+    playback  INTEGER NOT NULL DEFAULT 0
 );
 """
 
 _BUCKET_S = 900  # 15-minute activity buckets
 
 # Route-recall filler set: words ASR inserts/drops freely. Content words
-# — including articles and query terms — stay: they are what keeps
-# "play cats on youtube" from recalling "play dogs on youtube".
+# — including articles and query terms — stay: recall requires the full
+# content-word set to match exactly, so the variable slot (query, title,
+# episode number) can never be replayed from a different request.
 _FILLER = {"please", "thanks", "thank", "hey", "ok", "okay", "just",
            "um", "uh", "up", "would", "could"}
 
-_RECALL_MIN_JACCARD = 0.8
+# A negated utterance is never a request to act. Leading drops match the
+# phone's own guard; mid-phrase forms catch what it passes through —
+# "could you not play X", "please do not pause". The bare words
+# "not"/"dont" only count after a modal or pronoun so titles containing
+# them survive ("play not like us", "play dont stop believin").
+_NEGATED = re.compile(
+    r"^\s*(?:don't|do not|dont|never mind|cancel|stop)\b"
+    r"|\b(?:do not|don't|never mind|cancel)\b"
+    r"|\b(?:do|does|did|would|could|can|should|please|you|i)\s+"
+    r"(?:not|dont)\b",
+    re.I)
+
+
+def negated(phrase: str) -> bool:
+    return bool(_NEGATED.search(phrase))
 
 
 def _words(phrase: str) -> set:
@@ -76,6 +92,12 @@ class Ledger:
         if "source" not in cols:
             self._conn.execute(
                 "ALTER TABLE interactions ADD COLUMN source TEXT")
+        cols = {r[1] for r in
+                self._conn.execute("PRAGMA table_info(activity_buckets)")}
+        if "playback" not in cols:
+            self._conn.execute(
+                "ALTER TABLE activity_buckets"
+                " ADD COLUMN playback INTEGER NOT NULL DEFAULT 0")
         self._conn.commit()
         self._lock = threading.Lock()
 
@@ -171,11 +193,16 @@ class Ledger:
             return cur.rowcount > 0
 
     def match_route(self, phrase: str, limit: int = 200):
-        """Recall a past task's resolved recipe for a similar phrase.
-        Only rows a deterministic route succeeded on and no feedback
-        condemned are templates; similarity is a Jaccard over content
-        words, tight enough that the variable slot (the query/title)
-        must itself match."""
+        """Recall a past task's resolved recipe for this exact request.
+        Templates: deterministic routes that succeeded and no feedback
+        condemned. The match is strict — every content word must be
+        identical after filler stripping — because the stored `op` is
+        replayed verbatim: 'bluey episode 2' must never serve episode
+        1's recipe, and 'do not play bluey' must never serve a play.
+        Similar-but-different phrasing falls through to the model
+        router, which parses the CURRENT utterance's arguments."""
+        if negated(phrase):
+            return None
         target = _words(phrase)
         if not target:
             return None
@@ -185,20 +212,31 @@ class Ledger:
                 " WHERE status='ok' AND (feedback IS NULL OR feedback != 'wrong')"
                 " AND route LIKE 'task:%:%' AND phrase IS NOT NULL"
                 " ORDER BY created DESC LIMIT ?", (limit,)).fetchall()
-        best, best_score = None, 0.0
         for iid, phr, route, op in rows:
-            words = _words(phr)
-            if not words:
+            if _words(phr) != target:
                 continue
-            score = len(target & words) / len(target | words)
-            if score >= _RECALL_MIN_JACCARD and score > best_score:
-                parts = route.split(":")
-                if len(parts) == 3 and op:
-                    param = "q" if parts[2] in ("youtube_play", "search") \
-                        else "thing"
-                    best, best_score = (
-                        {"kind": parts[2], param: op, "src": iid}), score
-        return best
+            parts = route.split(":")
+            if len(parts) == 3 and op:
+                param = "q" if parts[2] in ("youtube_play", "search") \
+                    else "thing"
+                return {"kind": parts[2], param: op, "src": iid}
+        return None
+
+    def purge_phrases(self):
+        """Utterance logging was opted out after data accumulated —
+        strip every stored phrase, task ops (query slices derived from
+        the phrase), and the raw utterance log. Counts, routes and
+        statuses stay; the wording does not. Command ops stay too —
+        they're enum values, not transcript."""
+        with self._lock:
+            self._conn.execute(
+                "UPDATE interactions SET phrase=NULL"
+                " WHERE phrase IS NOT NULL")
+            self._conn.execute(
+                "UPDATE interactions SET op=NULL"
+                " WHERE route LIKE 'task%'")
+            self._conn.execute("DELETE FROM utterances")
+            self._conn.commit()
 
     def interactions_since(self, seconds: float):
         with self._lock:
@@ -222,7 +260,7 @@ class Ledger:
 
     def bump_activity(self, kind: str):
         col = {"command": "commands", "task": "tasks",
-               "utterance": "utterances"}.get(kind)
+               "utterance": "utterances", "playback": "playback"}.get(kind)
         if not col:
             return
         with self._lock:
@@ -235,11 +273,11 @@ class Ledger:
     def activity_buckets(self, days: int = 14):
         with self._lock:
             rows = self._conn.execute(
-                "SELECT bucket, commands, tasks, utterances FROM"
+                "SELECT bucket, commands, tasks, utterances, playback FROM"
                 " activity_buckets WHERE bucket > ? ORDER BY bucket",
                 (time.time() - days * 86400,)).fetchall()
         return [{"bucket": r[0], "commands": r[1], "tasks": r[2],
-                 "utterances": r[3]} for r in rows]
+                 "utterances": r[3], "playback": r[4]} for r in rows]
 
     def recent_utterances(self, limit: int = 200):
         with self._lock:

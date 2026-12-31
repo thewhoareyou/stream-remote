@@ -54,8 +54,12 @@ PERSONALITY = os.environ.get("STREAM_REMOTE_PERSONALITY", "")
 # Optional hard check on the helper hello's DISPLAY (e.g. ":99") so a
 # stray desktop Firefox can never claim the bridge socket.
 EXPECTED_DISPLAY = os.environ.get("STREAM_REMOTE_EXPECTED_DISPLAY", "")
-# Utterance transcripts aid phrase-table evolution; opt out or bound them.
+# Utterance transcripts aid phrase-table evolution; opting out stops
+# every phrase store — utterance log, interaction rows, derived queries.
 LOG_UTTERANCES = os.environ.get("STREAM_REMOTE_LOG_UTTERANCES", "1") != "0"
+# Route memory recalls a past task's recipe for a content-identical
+# utterance; opt out to force every task through the model router.
+ROUTE_RECALL = os.environ.get("STREAM_REMOTE_ROUTE_RECALL", "1") != "0"
 UTTERANCE_RETENTION_S = float(
     os.environ.get("STREAM_REMOTE_UTTERANCE_RETENTION_S", str(7 * 86400)))
 INTERACTION_RETENTION_S = float(
@@ -309,6 +313,11 @@ async def commands(req: Request, login=Depends(auth)):
     status = result.get("status", "unknown")
     ledger.finish(body["id"], status, result.get("code"),
                   result.get("message"), result.get("observed"))
+    if (result.get("observed") or {}).get("player") == "playing":
+        # Playback observation — feeds quiet-hour selection so the
+        # reviewer avoids the hours the TV is actually in use, not
+        # just the hours nobody issued commands.
+        ledger.bump_activity("playback")
     if isinstance(interaction, str):
         ledger.upsert_interaction(
             interaction, status=status, code=result.get("code"),
@@ -345,7 +354,7 @@ async def utterances(req: Request, login=Depends(auth)):
         ignored = body.get("ignored") is True
         ledger.upsert_interaction(
             ix,
-            phrase=_redact(text.strip()),
+            phrase=_redact(text.strip()) if LOG_UTTERANCES else None,
             route="ignored" if ignored else None,
             op=op if isinstance(op, str) else None,
             status="ignored" if ignored else "logged")
@@ -456,6 +465,21 @@ async def task(req: Request, login=Depends(auth)):
     text = body.get("text")
     if not isinstance(text, str) or not text.strip() or len(text) > 300:
         return _err(422, "rejected", "invalid", "text must be <=300 chars.")
+    ix = body.get("interaction")
+    interaction = ix if isinstance(ix, str) and re.fullmatch(
+        r"[0-9a-fA-F-]{36}", ix) else None
+    # A negated utterance is a correction, not a request — the phone
+    # drops leading negations itself, but paraphrases like "could you
+    # not play X" pass its guard and must die here, before recall or
+    # the VLM can turn them into an action.
+    if ledger.negated(text):
+        if interaction:
+            ledger.upsert_interaction(
+                interaction,
+                phrase=_redact(text.strip()) if LOG_UTTERANCES else None,
+                route="ignored", status="ignored", attempt=True)
+        return {"status": "ok", "code": "ignored",
+                "message": "Understood — not acting."}
     if time.time() > _armed_until:
         return _err(423, "rejected", "disarmed",
                     "Agent disarmed — open the app (armed for "
@@ -464,29 +488,32 @@ async def task(req: Request, login=Depends(auth)):
         return _err(409, "rejected", "busy",
                     "Another operation is in flight.")
 
-    # The agent drives the managed browser too — if it isn't up, launch
-    # it exactly the way nav commands do before spending a task on an
-    # unreachable marionette port.
-    if not bridge.connected:
+    # The managed-browser requirement depends on the host: bridge
+    # installs need the extension up before the agent can drive;
+    # agent-personality Linux hosts still get their marionette Firefox
+    # launched (the worker's own connect retry covers startup);
+    # macOS has no managed browser at all.
+    if _media_capable():
+        if not bridge.connected:
+            await _launch_browser()
+            for _ in range(30):
+                if bridge.connected:
+                    break
+                await asyncio.sleep(0.5)
+        if not bridge.connected:
+            return _err(503, "unavailable", "browser_unavailable",
+                        "Firefox is not connected to the controller.")
+    elif not _macos_backend():
         await _launch_browser()
-        for _ in range(30):
-            if bridge.connected:
-                break
-            await asyncio.sleep(0.5)
-    if not bridge.connected:
-        return _err(503, "unavailable", "browser_unavailable",
-                    "Firefox is not connected to the controller.")
 
     global _last_activity
     _last_activity = time.time()
     ledger.bump_activity("task")
-    ix = body.get("interaction")
-    interaction = ix if isinstance(ix, str) and re.fullmatch(
-        r"[0-9a-fA-F-]{36}", ix) else None
     if interaction:
         ledger.upsert_interaction(
-            interaction, phrase=_redact(text.strip()), route="task",
-            attempt=True)
+            interaction,
+            phrase=_redact(text.strip()) if LOG_UTTERANCES else None,
+            route="task", attempt=True)
 
     script = os.environ.get(
         "STREAM_REMOTE_AGENT",
@@ -495,10 +522,10 @@ async def task(req: Request, login=Depends(auth)):
     env = dict(os.environ)
     if interaction:
         env["STREAM_REMOTE_INTERACTION"] = interaction
-    # Route memory: a similar past utterance's proven recipe is passed to
-    # the agent as a hint — a free deterministic hit before the model
-    # router spends a call on it.
-    hint = ledger.match_route(_redact(text.strip()))
+    # Route memory: a content-identical past utterance's proven recipe
+    # is passed to the agent as a hint — a free deterministic hit
+    # before the model router spends a call on it.
+    hint = ledger.match_route(_redact(text.strip())) if ROUTE_RECALL else None
     if hint:
         env["STREAM_REMOTE_ROUTE_HINT"] = json.dumps(hint)
     # Both locks held for the whole run: the agent and a deterministic
@@ -544,10 +571,16 @@ async def task(req: Request, login=Depends(auth)):
             if kind:
                 route = f"task:{resolved.get('via', 'vlm')}:{kind}"
                 op = intent.get("q") or intent.get("thing")
+                if kind == "youtube_play":
+                    ledger.bump_activity("playback")
         ledger.upsert_interaction(
             interaction, status=result.get("status", "unknown"),
             code=result.get("code"), message=result.get("message"),
-            route=route, op=op, source=result.get("recalled"))
+            route=route,
+            # task ops are slices of the transcript (the resolved
+            # query) — opted-out hosts don't store them either
+            op=op if LOG_UTTERANCES else None,
+            source=result.get("recalled"))
     return JSONResponse(status_code=200, content={
         "status": result.get("status", "unknown"),
         "code": result.get("code", ""),
@@ -668,6 +701,16 @@ REVIEW_DIR = os.path.join(
     or os.path.join(tempfile.gettempdir(), f"stream-remote-{os.getuid()}"),
     "stream-remote", "review")
 
+# Utterance logging was opted out — delete what accumulated while it
+# was on: stored phrases, the raw utterance log, prior reports that
+# quote them.
+if not LOG_UTTERANCES:
+    ledger.purge_phrases()
+    try:
+        os.remove(os.path.join(REVIEW_DIR, "latest.md"))
+    except OSError:
+        pass
+
 
 async def _player_state_probe():
     """True if a managed player reports 'playing', False if no player is
@@ -713,18 +756,24 @@ async def _review_loop():
                 player_playing=probe)
             if not ok:
                 continue
-            ran_night = night  # one attempt per night, empty or not
             rows = ledger.interactions_since(REVIEW_LOOKBACK_S)
             # Semantic clustering merges paraphrase families into one
             # episode; an unavailable embed model falls back to literal
-            # phrase grouping.
-            episodes = group_interactions(rows, phrase_clusters(rows))
+            # phrase grouping. The embed call is a blocking HTTP fetch —
+            # keep it off the event loop so commands aren't queued
+            # behind a cold model load.
+            episodes = group_interactions(
+                rows, await asyncio.to_thread(phrase_clusters, rows))
             if not episodes:
-                continue  # empty nights are skipped, no report
+                ran_night = night  # empty nights count as attempted
+                continue
+            # Activity resuming between the gate and the write discards
+            # the run — checked at each phase boundary so a mid-run
+            # command never races a stale report onto disk.
+            if time.time() - _last_activity < REVIEW_IDLE_S:
+                continue
             out = await asyncio.to_thread(
                 call_review_model, build_prompt(episodes))
-            # Use resuming mid-run discards the report — the model then
-            # unloads on Ollama's keep-alive timer by itself.
             if time.time() - _last_activity < REVIEW_IDLE_S:
                 continue
             os.makedirs(REVIEW_DIR, exist_ok=True)
@@ -732,6 +781,7 @@ async def _review_loop():
             for name in (f"review-{night}.md", "latest.md"):
                 with open(os.path.join(REVIEW_DIR, name), "w") as f:
                     f.write(report)
+            ran_night = night  # burn the slot only on a written report
             print(f"[review] report written "
                   f"({len(episodes)} episodes)", flush=True)
         except Exception as e:

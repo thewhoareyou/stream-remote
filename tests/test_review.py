@@ -30,6 +30,19 @@ class TestQuietSlot(unittest.TestCase):
     def test_empty_history_uses_window_start(self):
         self.assertEqual(review.quiet_slot_hour([]), 2)
 
+    def test_playback_counts_toward_hour_use(self):
+        # An hour of watching with no commands is still an hour in use —
+        # playback observations keep the reviewer out of viewing time.
+        buckets = [
+            {"bucket": self._ts_at(2), "commands": 0, "tasks": 0,
+             "utterances": 0, "playback": 30},
+            {"bucket": self._ts_at(3), "commands": 2, "tasks": 0,
+             "utterances": 0, "playback": 0},
+            {"bucket": self._ts_at(4), "commands": 0, "tasks": 0,
+             "utterances": 0, "playback": 0},
+        ]
+        self.assertEqual(review.quiet_slot_hour(buckets), 4)
+
 
 class TestGrouping(unittest.TestCase):
     def test_episode_groups_immediate_repeats(self):
@@ -195,6 +208,44 @@ class TestReport(unittest.TestCase):
     def test_empty_night(self):
         report = review.render_report([], None)
         self.assertIn("night skipped", report)
+
+    def test_hallucinated_evidence_ids_dropped(self):
+        eps = [{"episode_size": 1, "route": "task", "op": None,
+                "phrase": "x",
+                "interaction_ids": ["a" * 36], "attempts": 1,
+                "statuses": ["ok:x"], "user_corrections": 0,
+                "first": 1.0}]
+        out = ('{"recommendations":[{"kind":"repair","summary":"s",'
+               '"evidence":["' + "a" * 36 + '","' + "b" * 36 + '",'
+               '"observed twice"],"proposed_change":"p","never":"n",'
+               '"disproof_test":"t"}]}')
+        report = review.render_report(eps, out)
+        self.assertIn("a" * 36, report)          # real id kept
+        self.assertIn("observed twice", report)  # reason kept
+        self.assertNotIn("b" * 36, report)       # confabulated id dropped
+
+    def test_routine_needs_two_sessions(self):
+        i1, i2 = "a" * 36, "b" * 36
+        eps = [{"episode_size": 1, "route": "task", "op": None,
+                "phrase": "x", "interaction_ids": [i1], "attempts": 1,
+                "statuses": ["ok:x"], "user_corrections": 0,
+                "first": 1.0},
+               {"episode_size": 1, "route": "task", "op": None,
+                "phrase": "x", "interaction_ids": [i2], "attempts": 1,
+                "statuses": ["ok:x"], "user_corrections": 0,
+                "first": 2.0}]
+        one = ('{"recommendations":[{"kind":"routine","summary":"s1",'
+               '"evidence":["' + i1 + '"],"proposed_change":"p",'
+               '"never":"n","disproof_test":"t"}]}')
+        report = review.render_report(eps, one)
+        self.assertIn("Held back", report)
+        self.assertNotIn("[routine] s1", report)
+        two = ('{"recommendations":[{"kind":"routine","summary":"s2",'
+               '"evidence":["' + i1 + '","' + i2 + '"],'
+               '"proposed_change":"p","never":"n",'
+               '"disproof_test":"t"}]}')
+        report = review.render_report(eps, two)
+        self.assertIn("[routine] s2", report)
 
 
 if __name__ == "__main__":

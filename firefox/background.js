@@ -184,19 +184,27 @@ async function dispatch(cmd, deadline) {
     const tabs = [];
     for (const pat of PLAYER_URLS)
       tabs.push(...await browser.tabs.query({ url: pat }).catch(() => []));
-    let best = null;
+    let best = null, answered = false;
     for (const t of tabs) {
       const st = await queryAdapter(t.id, { type: "observe" })
         .catch(() => null);
+      if (st) answered = true;
       if (st && st.player && st.player !== "none") {
         best = st;
         if (st.player === "playing") break;
       }
     }
     if (!best)
-      return { status: "unavailable", code: "no_managed_tab",
-        message: "No managed player is open on this display.",
-        observed: {} };
+      // Player tabs exist but no adapter answered — the listener is
+      // orphaned, not absent. That is UNKNOWN, not "no player": the
+      // reviewer's idle gate must defer rather than run blind.
+      return tabs.length && !answered
+        ? { status: "unknown", code: "adapter_absent",
+          message: "Player tabs are open but the adapter is not " +
+            "answering.", observed: {} }
+        : { status: "unavailable", code: "no_managed_tab",
+          message: "No managed player is open on this display.",
+          observed: {} };
     return { status: "ok", code: "observed", observed: best };
   }
   let tab;

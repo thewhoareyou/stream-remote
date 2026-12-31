@@ -208,6 +208,24 @@ async function runAdapterScenarios() {
       JSON.stringify(res));
   }
 
+  // 5b. the review's case: click lands, ad ends, then a SECOND ad
+  //     starts inside the playback-sample window — must NOT report
+  //     skipped with observed.ad=true.
+  {
+    const player = mkPlayer(), video = mkVideo();
+    const btn = mkSkip(() => {
+      player.classes.delete("ad-showing");
+      btn.visibleFlag = false;
+      setTimeout(() => player.classes.add("ad-showing"), 800);
+    });
+    const { res } = await scenario("second-ad", [player, video, btn]);
+    check("second ad during sampling -> ad_continues",
+      res.code === "ad_continues" && res.status === "unknown",
+      JSON.stringify(res));
+    check("observed still shows the ad",
+      res.observed && res.observed.ad === true, JSON.stringify(res));
+  }
+
   // 6. only 'Skip Intro' / 'Skip to content' exist -> never substitute
   {
     const player = mkPlayer(), video = mkVideo();

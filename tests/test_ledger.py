@@ -96,10 +96,42 @@ class TestLedger(unittest.TestCase):
         self.ledger.upsert_interaction(
             "a" * 36, phrase="play cats on youtube",
             route="task:grammar:youtube_play", op="cats", status="ok")
-        # a different content word keeps similarity under threshold —
-        # the wrong video must never be recalled
+        # ANY content-word difference refuses the recall — the stored
+        # op is replayed verbatim, so near-misses must fall through to
+        # the model router, which parses THIS utterance's arguments.
         self.assertIsNone(self.ledger.match_route("play dogs on youtube"))
-        self.assertIsNotNone(self.ledger.match_route("play the cats on youtube"))
+        self.assertIsNone(
+            self.ledger.match_route("play the cats on youtube"))
+
+    def test_match_route_never_replays_episode_args(self):
+        # The review's bug: Jaccard matched "season 1 episode 2" to a
+        # stored "...episode 1" recipe at 0.875 and served episode 1.
+        self.ledger.upsert_interaction(
+            "a" * 36, phrase="play bluey season 1 episode 1 on youtube",
+            route="task:grammar:youtube_play",
+            op="bluey season 1 episode 1", status="ok")
+        self.assertIsNone(self.ledger.match_route(
+            "play bluey season 1 episode 2 on youtube"))
+        self.assertIsNotNone(self.ledger.match_route(
+            "play bluey season 1 episode 1 on youtube"))
+
+    def test_match_route_rejects_negations(self):
+        self.ledger.upsert_interaction(
+            "a" * 36, phrase="play bluey on youtube",
+            route="task:grammar:youtube_play", op="bluey", status="ok")
+        for phr in ("do not play bluey on youtube",
+                    "don't play bluey on youtube",
+                    "could you not play bluey on youtube",
+                    "never mind play bluey on youtube",
+                    "cancel play bluey on youtube"):
+            self.assertIsNone(self.ledger.match_route(phr), phr)
+        # titles containing "not" are not negations
+        self.ledger.upsert_interaction(
+            "b" * 36, phrase="play not like us on youtube",
+            route="task:grammar:youtube_play", op="not like us",
+            status="ok")
+        self.assertIsNotNone(
+            self.ledger.match_route("play not like us on youtube"))
 
     def test_match_route_exclusions(self):
         def add(iid, **kw):

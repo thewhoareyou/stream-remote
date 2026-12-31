@@ -59,7 +59,7 @@ A model's own completion message is insufficient evidence.
 | --- | --- |
 | Add a phrase to an existing intent | "Get rid of this commercial" means skip_ad in an ad context. |
 | Repair an existing action | Reported skips followed by a complaint that the ad continued. |
-| Propose a reusable routine | A repeated multi-step request with stable conditions and an observable result. |
+| Propose a reusable routine | The same single action succeeding in at least two separate sessions. |
 | Keep flexible or ask | "Skip" could mean ad, intro or episode. |
 | Disable or revise a rule | A routine selects the wrong player after a site change. |
 
@@ -68,9 +68,9 @@ Reply ONLY with a JSON object:
 "summary":"one sentence","evidence":["interaction ids or reasons"],
 "proposed_change":"smallest change","never":"what must never happen",
 "disproof_test":"a test that would disprove this",
-"target":"routine kind ONLY: the action(s) the routine automates —
-one op or intent kind from the cited episodes ('skip_ad',
-'youtube_play'), or a list for a required sequence"}],
+"target":"routine kind ONLY: the ONE action the routine automates —
+a single op or intent kind from the cited episodes ('skip_ad',
+'youtube_play'); multi-step routines are not supported yet"}],
 "notes":"optional overall note"}
 """
 

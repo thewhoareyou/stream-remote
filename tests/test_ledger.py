@@ -137,15 +137,20 @@ class TestLedger(unittest.TestCase):
             route="task:router:youtube_play", op="c++", status="ok")
         hit = self.ledger.match_route("on youtube play c#")
         self.assertEqual(hit["q"], "c#")          # not the stored c++
-        # A title that IS all filler words can't be slot-located —
-        # different wording falls to the router instead of substituting
+        # 'thank you' used to all-filler-strip out of the slot —
+        # now it locates, so a same-frame request recalls the recipe
+        # and the arg comes from THIS utterance ("you" stays "you").
         self.ledger.upsert_interaction(
             "b" * 36, phrase="on youtube play thank you",
             route="task:router:youtube_play", op="thank you", status="ok")
-        self.assertIsNone(self.ledger.match_route("on youtube play you"))
+        hit = self.ledger.match_route("on youtube play you")
+        self.assertEqual(hit["q"], "you")
         # an exact (normalized) repeat still replays the stored recipe
         hit = self.ledger.match_route("on youtube play thank you")
         self.assertEqual(hit["q"], "thank you")
+        # and 'someone like you' keeps its 'you' — the round-5 case
+        hit = self.ledger.match_route("on youtube play someone like you")
+        self.assertEqual(hit["q"], "someone like you")
 
     def test_match_route_bypasses_redacted_phrases(self):
         # Round-4: with LOG_UTTERANCES=0 the stored phrase is
@@ -174,8 +179,9 @@ class TestLedger(unittest.TestCase):
     def test_match_route_media_play_recalls_service(self):
         self.ledger.upsert_interaction(
             "a" * 36, phrase="open bluey on disney plus",
-            route="task:router:media_play", op="bluey", status="ok")
-        # verbatim repeat replays title AND rebuilds the service
+            route="task:router:media_play", op="bluey",
+            service="disney plus", status="ok")
+        # verbatim repeat replays title AND the canonical service
         hit = self.ledger.match_route("open bluey on disney plus")
         self.assertEqual(hit["kind"], "media_play")
         self.assertEqual(hit["q"], "bluey")
@@ -187,6 +193,23 @@ class TestLedger(unittest.TestCase):
         # a different service is a different recipe — falls to router
         self.assertIsNone(
             self.ledger.match_route("open arthur on hulu"))
+
+    def test_match_route_service_never_comes_from_the_title(self):
+        # Round-5: 'Netflix vs the World on Hulu' — the title contains
+        # a service name; scanning the phrase once picked the FIRST
+        # service word and recalled netflix. The canonical column wins.
+        self.ledger.upsert_interaction(
+            "a" * 36, phrase="play netflix vs the world on hulu",
+            route="task:router:media_play", op="netflix vs the world",
+            service="hulu", status="ok")
+        hit = self.ledger.match_route("play netflix vs the world on hulu")
+        self.assertEqual(hit["service"], "hulu")
+        # pre-service-column legacy rows cannot be verified -> skipped
+        self.ledger.upsert_interaction(
+            "b" * 36, phrase="open bluey on disney plus",
+            route="task:router:media_play", op="bluey", status="ok")
+        self.assertIsNone(
+            self.ledger.match_route("open bluey on disney plus"))
 
     def test_match_route_never_replays_episode_args(self):
         # The review's bug: Jaccard matched "season 1 episode 2" to a

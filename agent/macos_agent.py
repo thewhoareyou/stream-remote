@@ -484,14 +484,18 @@ def main():
     elif kind == "devin":
         r = devin_task(intent["text"])
     elif kind == "media_play":
-        svc = intent["service"]
+        svc, q = intent["service"], intent["q"]
         url = intents.SITES[svc]
         _progress(f"opening {svc}")
         subprocess.run(["open", url], timeout=15)
         time.sleep(2)
-        r = vlm_task(f"On {svc}, find and play {intent['q']!r} — "
-                     "it must be actually playing, not just open "
-                     "or paused.")
+        if intent.get("search_only"):
+            goal = (f"On {svc}, use its own search to look for "
+                    f"{q!r} and leave the results on screen.")
+        else:
+            goal = (f"On {svc}, find and play {q!r} — it must be "
+                    "actually playing, not just open or paused.")
+        r = vlm_task(goal)
     elif kind == "youtube_play":
         # Jump straight to the results page; the VLM only has to click
         # the first result (1-2 model calls instead of ~8 for

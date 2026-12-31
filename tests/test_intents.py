@@ -88,6 +88,42 @@ class TestIntentOrdering(unittest.TestCase):
         self.assertEqual(r["q"], "stranger things")
         self.assertEqual(r["service"], "netflix")
 
+    def test_media_play_service_boundaries(self):
+        # Round-5: every alias spelling reaches the SAME path — a '+'
+        # can't satisfy \b, and terminal punctuation is consumed.
+        for t in ("open bluey on disney+",
+                  "open bluey on disney plus.",
+                  "open bluey on disneyplus",
+                  "open disney+ and play bluey"):
+            r = intents.parse(t)
+            self.assertEqual(r["kind"], "media_play", t)
+            self.assertEqual(r["service"], "disney plus", t)
+            self.assertEqual(r["q"], "bluey", t)
+        # 'disneyland' is not an alias — honest open/search, no media
+        r = intents.parse("open bluey on disneyland")
+        self.assertEqual(r["kind"], "open")
+        self.assertIsNone(intents.site_url(r["thing"]))
+        self.assertIsNone(intents.service_key("disneyland"))
+
+    def test_media_play_search_is_not_autoplay(self):
+        # 'search for X on S' must show results, not play a guess
+        r = intents.parse("search for bluey on disney plus")
+        self.assertEqual(r["kind"], "media_play")
+        self.assertTrue(r["search_only"])
+        r = intents.parse("find bluey on netflix")
+        self.assertTrue(r.get("search_only"))
+        r = intents.parse("play bluey on hulu")
+        self.assertNotIn("search_only", r)
+
+    def test_titles_ending_in_politeness_words_survive(self):
+        # Round-5: a delimited title is verbatim — 'I Want to Thank
+        # You' ends before 'on youtube', so every word is content.
+        r = intents.parse("play i want to thank you on youtube")
+        self.assertEqual(r["kind"], "youtube_play")
+        self.assertEqual(r["q"], "i want to thank you")
+        r = intents.parse("watch i want to thank you on netflix")
+        self.assertEqual(r["q"], "i want to thank you")
+
     def test_open_up_does_not_swallow_destination(self):
         # "open up" is a phrasal verb — the destination must not keep
         # the "up" (was: thing="up youtube" -> upyoutube.com)

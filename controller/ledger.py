@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS interactions (
     phrase    TEXT,
     route     TEXT,
     op        TEXT,
+    service   TEXT,
     request_id TEXT,
     status    TEXT,
     code      TEXT,
@@ -55,7 +56,10 @@ _BUCKET_S = 900  # 15-minute activity buckets
 # characters are kept: "猫" and "犬" are different requests.
 _LEAD_FILLER = {"please", "thanks", "thank", "hey", "ok", "okay", "um",
                 "uh", "just", "would", "could", "can", "you"}
-_TAIL_FILLER = {"please", "thanks", "thank", "you", "ok", "okay"}
+# Tail stripping is single-word padding only — "thank"/"you" end too
+# many real titles ("I Want to Thank You", "Someone Like You") to be
+# treated as padding, and a trailing "thank you" never splits.
+_TAIL_FILLER = {"please", "thanks", "ok", "okay", "kindly"}
 
 # A negated utterance is never a request to act. Leading drops match the
 # phone's own guard; mid-phrase forms catch what it passes through —
@@ -77,20 +81,10 @@ def negated(phrase: str) -> bool:
     return bool(_NEGATED.search(phrase))
 
 
-# Streaming-service names — the same vocabulary the shared grammar
-# uses; needed to rebuild a media_play recipe's service from a stored
-# phrase (the ledger can't import agent code).
-_MEDIA_SVC = re.compile(
-    r"\b(netflix|disney\+|disney\s*plus|disneyplus|hulu|twitch|"
-    r"spotify)\b", re.I)
-
-
-def _media_svc(text: str):
-    m = _MEDIA_SVC.search(text)
-    if not m:
-        return None
-    s = re.sub(r"\s+", " ", m.group(1).lower())
-    return "disney plus" if s.startswith("disney") else s
+# media_play recipes carry their canonical service in the `service`
+# column — extracting it from the phrase once picked the first
+# service-looking word ANYWHERE, including inside the title itself
+# ("play Netflix vs the World on Hulu" recalled with service=netflix).
 
 
 def _scan(phrase: str):
@@ -137,6 +131,9 @@ class Ledger:
         if "source" not in cols:
             self._conn.execute(
                 "ALTER TABLE interactions ADD COLUMN source TEXT")
+        if "service" not in cols:
+            self._conn.execute(
+                "ALTER TABLE interactions ADD COLUMN service TEXT")
         cols = {r[1] for r in
                 self._conn.execute("PRAGMA table_info(activity_buckets)")}
         if "playback" not in cols:
@@ -190,9 +187,9 @@ class Ledger:
 
     def upsert_interaction(self, interaction_id: str, *, phrase: str = None,
                            route: str = None, op: str = None,
-                           request_id: str = None, status: str = None,
-                           code: str = None, message: str = None,
-                           source: str = None,
+                           service: str = None, request_id: str = None,
+                           status: str = None, code: str = None,
+                           message: str = None, source: str = None,
                            attempt: bool = False):
         """Idempotent per-stage update of a single interaction row. A retry
         or cmd→task escalation with the same id bumps `attempts` instead of
@@ -201,13 +198,14 @@ class Ledger:
         with self._lock:
             self._conn.execute(
                 "INSERT INTO interactions (interaction_id, phrase, route, op,"
-                " request_id, status, code, message, attempts, source,"
-                " created, updated)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                " service, request_id, status, code, message, attempts,"
+                " source, created, updated)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 " ON CONFLICT(interaction_id) DO UPDATE SET"
                 "  phrase=COALESCE(excluded.phrase, phrase),"
                 "  route=COALESCE(excluded.route, route),"
                 "  op=COALESCE(excluded.op, op),"
+                "  service=COALESCE(excluded.service, service),"
                 "  request_id=COALESCE(excluded.request_id, request_id),"
                 "  status=COALESCE(excluded.status, status),"
                 "  code=COALESCE(excluded.code, code),"
@@ -216,9 +214,9 @@ class Ledger:
                 "  attempts=attempts + ?,"
                 "  updated=excluded.updated",
                 (interaction_id,
-                 phrase[:300] if phrase else None, route, op, request_id,
-                 status, code, message, 1 if attempt else 0, source,
-                 now, now, 1 if attempt else 0))
+                 phrase[:300] if phrase else None, route, op, service,
+                 request_id, status, code, message, 1 if attempt else 0,
+                 source, now, now, 1 if attempt else 0))
             self._conn.commit()
 
     def set_feedback(self, interaction_id: str, verdict: str) -> bool:
@@ -271,22 +269,22 @@ class Ledger:
         new_core_norm = [n for n, _ in new_core]
         with self._lock:
             rows = self._conn.execute(
-                "SELECT interaction_id, phrase, route, op FROM interactions"
+                "SELECT interaction_id, phrase, route, op, service"
+                " FROM interactions"
                 " WHERE status='ok' AND (feedback IS NULL OR feedback != 'wrong')"
                 " AND route LIKE 'task:%:%' AND phrase IS NOT NULL"
                 " ORDER BY created DESC LIMIT ?", (limit,)).fetchall()
-        for iid, phr, route, op in rows:
+        for iid, phr, route, op, svc in rows:
             parts = route.split(":")
             if len(parts) != 3 or not op or "[" in phr:
                 continue
+            if parts[2] == "media_play" and not svc:
+                continue  # pre-service-column row — can't verify it
             param = "q" if parts[2] in ("youtube_play", "search",
                                         "media_play") else "thing"
             if " ".join(phr.lower().split()) == new_verbatim:
                 hit = {"kind": parts[2], param: op, "src": iid}
                 if parts[2] == "media_play":
-                    svc = _media_svc(phr)
-                    if not svc:
-                        continue
                     hit["service"] = svc
                 return hit
             st = [n for n, _ in _edge_strip(_scan(phr)[1])]
@@ -309,9 +307,6 @@ class Ledger:
             arg = " ".join(new_words[w0:w1 + 1])
             hit = {"kind": parts[2], param: arg, "src": iid}
             if parts[2] == "media_play":
-                svc = _media_svc(phr)
-                if not svc:
-                    continue
                 hit["service"] = svc
             return hit
         return None

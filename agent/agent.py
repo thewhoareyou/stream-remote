@@ -331,14 +331,20 @@ def try_intent(m, intent):
     if kind == "media_play":
         # Title resolved separately from the service — the service is
         # a known alias, the title goes through the app's own UI.
-        url = intents.SITES[intent["service"]]
-        _progress(f"opening {intent['service']}")
+        svc, q = intent["service"], intent["q"]
+        url = intents.SITES[svc]
+        _progress(f"opening {svc}")
         m.nav(url)
         time.sleep(3)
-        return vlm_task(
-            m, f"On {intent['service']}, find and play "
-               f"{intent['q']!r} — it must be actually playing, "
-               "not just open or paused.")
+        if intent.get("search_only"):
+            # An explicit "search for X on S" shows results — it does
+            # not autoplay a guess.
+            goal = (f"On {svc}, use its own search to look for "
+                    f"{q!r} and leave the results on screen.")
+        else:
+            goal = (f"On {svc}, find and play {q!r} — it must be "
+                    "actually playing, not just open or paused.")
+        return vlm_task(m, goal)
     if kind == "search":
         q = intent["q"]
         _progress(f"opening google results for {q!r}")

@@ -561,7 +561,7 @@ async def task(req: Request, login=Depends(auth)):
         # Record HOW the task resolved — grammar/recall/router/vlm — so
         # the route can be recalled for future paraphrases, and a 'wrong'
         # verdict propagates back to the source recipe.
-        route, op = "task", None
+        route, op, service = "task", None, None
         resolved = result.get("resolved")
         if isinstance(resolved, dict) and result.get("status") == "ok":
             intent = resolved.get("intent") or {}
@@ -569,6 +569,11 @@ async def task(req: Request, login=Depends(auth)):
             if kind:
                 route = f"task:{resolved.get('via', 'vlm')}:{kind}"
                 op = intent.get("q") or intent.get("thing")
+                # Canonical service travels WITH the op — recall must
+                # never re-derive it from the phrase (a service-looking
+                # word inside the title once won: 'Netflix vs the
+                # World on Hulu' recalled as netflix).
+                service = intent.get("service")
                 if kind == "youtube_play":
                     ledger.bump_activity("playback")
         ledger.upsert_interaction(
@@ -579,6 +584,7 @@ async def task(req: Request, login=Depends(auth)):
             message=result.get("message") if LOG_UTTERANCES else None,
             route=route,
             op=op if LOG_UTTERANCES else None,
+            service=service,
             source=result.get("recalled"))
     return JSONResponse(status_code=200, content={
         "status": result.get("status", "unknown"),

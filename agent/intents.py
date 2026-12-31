@@ -24,7 +24,10 @@ import urllib.parse
 
 # Trailing politeness lives INSIDE patterns now — stripping it in
 # _norm once ate whole titles ("play Thank You" -> bare "play").
-_TAIL_OPT = r"(?:\s+(?:please|thanks|thank\s+you|kindly|ok|okay)\b)*\s*$"
+# Trailing politeness/terminal punctuation lives OUTSIDE the arg
+# boundary — "."/"!"/"?" at the end must not defeat a service match.
+_TAIL_OPT = (r"(?:\s+(?:please|thanks|thank\s+you|kindly|ok|okay)\b)*"
+             r"\s*[.,!?]*\s*$")
 # The playback verb vocabulary is ONE fragment — every pattern and
 # the site_url guard below consume it, so a new verb can't leak
 # through a list one of them forgot to update.
@@ -44,20 +47,40 @@ _YT_BARE = (
 )
 # Streaming services the grammar recognizes separately from titles —
 # "open Bluey on Disney Plus" is a media request, never a website
-# guess (was: blueyondisneyplus.com). Every name here resolves
-# through SITES — adding one requires a real URL in the table.
-_SERVICE = r"(?:netflix|disney\+|disney\s*plus|disneyplus|hulu|" \
-           r"twitch|spotify)"
+# guess (was: blueyondisneyplus.com). ONE table for the parse regex,
+# service_key and valid_intent, so a name can't slip one list and not
+# another ("disneyland" is NOT Disney+; gmail/github are not players).
+SERVICES = {
+    "netflix": "https://www.netflix.com/",
+    "hulu": "https://www.hulu.com/",
+    "twitch": "https://www.twitch.tv/",
+    "spotify": "https://open.spotify.com/",
+    "disney+": "https://www.disneyplus.com/",
+    "disney plus": "https://www.disneyplus.com/",
+    "disneyplus": "https://www.disneyplus.com/",
+}
+_SVC_ALIASES = {"disney+": "disney plus", "disneyplus": "disney plus",
+                "disney": "disney plus"}
+_SERVICE = ("(?:" + "|".join(
+    re.escape(k).replace(r"\ ", r"\s+")
+    for k in sorted(SERVICES, key=len, reverse=True)) + ")")
+# A service must be followed by whitespace, terminal punctuation or
+# the end — \b fails after '+' since + is not a word character.
+_SVC_END = r"(?=[\s.,!?]|$)"
+_SEARCH_VERBS = ("search", "find")
 _MEDIA = (
-    # "watch/play/open TITLE on|in SERVICE"
+    # "watch/play/open TITLE on|in SERVICE" — the title is delimited
+    # by the service boundary, so it is preserved VERBATIM: a "thank
+    # you" inside it is title content, not padding.
     re.compile(r"(?:open|launch|start)\s+(?:up\s+)?"
-               r"(?P<t>.+?)\s+(?:on|in)\s+(?P<s>" + _SERVICE + r")\b"
-               + _TAIL_OPT, re.I),
-    re.compile(_PLAY + r"\s+(?P<t>.+?)\s+(?:on|in)\s+(?P<s>"
-               + _SERVICE + r")\b" + _TAIL_OPT, re.I),
+               r"(?P<t>.+?)\s+(?:on|in)\s+(?P<s>" + _SERVICE + r")"
+               + _SVC_END + _TAIL_OPT, re.I),
+    re.compile(r"(?P<v>" + _PLAY + r")\s+(?P<t>.+?)\s+(?:on|in)\s+"
+               r"(?P<s>" + _SERVICE + r")" + _SVC_END + _TAIL_OPT, re.I),
     # "open SERVICE and|to VERB TITLE"
     re.compile(r"open\s+(?:up\s+)?(?P<s>" + _SERVICE + r")"
-               r"\s+(?:and|to)\s+" + _PLAY + r"\s+(?P<t>.+)$", re.I),
+               r"\s+(?:and|to)\s+(?P<v>" + _PLAY + r")\s+(?P<t>.+)$",
+               re.I),
 )
 _SEARCH = (
     re.compile(r"search\s+(?:for\s+)?(.+)$", re.I),
@@ -79,9 +102,12 @@ _SITE_TAIL = re.compile(r"\s+(?:website|site)\s*$", re.I)
 _LEAD_FILLER = re.compile(
     r"^(?:\s*(?:please|kindly|just|actually|basically|hey|um|uh)\b)+",
     re.I)
+# Only single-word padding strips from a captured arg's tail — "thank
+# you"/"thank"/"you" are too title-shaped to eat ("I Want to Thank
+# You", "Someone Like You"). Outside an arg boundary the same words
+# stay consumable via _TAIL_OPT.
 _TAIL_TOK = re.compile(
-    r"(?:\s+(?:please|thanks|thank\s+you|kindly|ok|okay)\b)+\s*$",
-    re.I)
+    r"(?:\s+(?:please|thanks|kindly|ok|okay)\b)+\s*$", re.I)
 _FILLER_WORDS = {"please", "thanks", "thank", "you", "kindly",
                  "ok", "okay"}
 
@@ -112,20 +138,32 @@ def parse(text):
     t = _norm(text)
     # Media/web intents first — "play jam session on youtube" must not
     # become a devin task just because it contains the word "session".
-    for p in _YT:
+    for i, p in enumerate(_YT):
         m = p.match(t)
         if m:
-            return {"kind": "youtube_play", "q": _arg_clean(m.group(1))}
+            # Pattern 1 is delimited by "on youtube" — the capture is
+            # verbatim title text ("play i want to thank you on
+            # youtube" keeps all of it). Pattern 0 runs to the end, so
+            # its tail still gets the politeness pass.
+            q = m.group(1).strip()
+            return {"kind": "youtube_play",
+                    "q": _arg_clean(q) if i == 0 else q}
     for p in _YT_BARE:
         if p.match(t):
             return {"kind": "needs_title"}
-    for p in _MEDIA:
+    for i, p in enumerate(_MEDIA):
         m = p.match(t)
         if m:
             svc = service_key(m.group("s"))
-            if svc in SITES:
-                return {"kind": "media_play",
-                        "q": _arg_clean(m.group("t")), "service": svc}
+            if svc in SERVICES:
+                q = m.group("t").strip()
+                if i == 2:
+                    q = _arg_clean(q)
+                d = {"kind": "media_play", "q": q, "service": svc}
+                v = (m.groupdict().get("v") or "").split()
+                if v and v[0].lower() in _SEARCH_VERBS:
+                    d["search_only"] = True
+                return d
     for p in _SEARCH:
         m = p.match(t)
         if m:
@@ -187,8 +225,11 @@ def valid_intent(d):
         if (isinstance(q, str) and 0 < len(q) <= 120
                 and isinstance(s, str)):
             s = service_key(s)
-            if s in SITES:
-                return {"kind": "media_play", "q": q, "service": s}
+            if s in SERVICES:
+                out = {"kind": "media_play", "q": q, "service": s}
+                if d.get("search_only") is True:
+                    out["search_only"] = True
+                return out
     return None
 
 
@@ -256,9 +297,12 @@ def google_search_url(q):
 
 
 def service_key(s):
-    """Normalize a spoken service name to its SITES alias key."""
+    """Normalize a spoken service name to its SERVICES alias key —
+    'Disney+' -> 'disney plus'. Anything off the explicit alias list
+    returns None: 'disneyland' is not Disney+."""
     s = re.sub(r"\s+", " ", s.lower().strip().rstrip("."))
-    return "disney plus" if s.startswith("disney") else s
+    s = _SVC_ALIASES.get(s, s)
+    return s if s in SERVICES else None
 
 
 def site_url(name):

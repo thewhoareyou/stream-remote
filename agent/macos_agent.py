@@ -45,8 +45,8 @@ STEP_TIMEOUT = 120
 
 PROGRESS = os.path.join(
     os.environ.get("XDG_RUNTIME_DIR")
-    or os.path.join(tempfile.gettempdir(), f"stream-remote-{os.getuid()}"),
-    "agent-progress")
+        or os.path.join(tempfile.gettempdir(), f"stream-remote-{os.getuid()}"),
+    "stream-remote", "agent-progress")
 
 
 def _progress(line):
@@ -510,9 +510,10 @@ def vlm_task(goal):
         except Exception:
             pass
         if len(history) >= 3 and history[-3:] == [action] * 3:
-            return _finish({"status": "ok", "code": "task_done",
-                            "message":
-                            f"Applied '{json.dumps(act)[:80]}'."})
+            return _finish({"status": "unknown", "code": "stuck",
+                            "message": f"Kept repeating "
+                                       f"'{json.dumps(act)[:60]}' "
+                                       "without progress."})
         time.sleep(0.2)
     return _finish({"status": "unknown", "code": "step_cap",
                     "message": "Hit the step cap without finishing."})

@@ -248,6 +248,18 @@ object RemoteClient {
         } catch (_: Exception) {}
     }
 
+    /** Host state incl. installed capabilities — null when unreachable.
+     *  Drives which UI controls are meaningful on THIS host. */
+    fun state(ctx: Context, host: PairingStore.Host? = null): JSONObject? {
+        return try {
+            val c = conn(ctx, "/v1/state", host)
+            if (c.responseCode != 200) return null
+            JSONObject(c.inputStream.readBytes().toString(Charsets.UTF_8))
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     /** Live progress line from the running task agent; null when idle. */
     fun taskProgress(ctx: Context, host: PairingStore.Host? = null): String? {
         return try {

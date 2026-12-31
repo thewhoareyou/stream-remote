@@ -97,7 +97,8 @@ needs an `https://` base URL per host.
 ## Honest limitations
 
 - Ships with a Disney+ page adapter as the concrete streaming example;
-  your catalog of shows lives on the host.
+  your catalog of shows (titles + spoken aliases) lives on the host in
+  `contracts/catalog.json`.
 - The vision tier is a 4B local model — it's genuinely good at "click
   the thing on screen" but it judges its own verification and can be
   confidently wrong; it can't replan mid-task.
@@ -163,6 +164,30 @@ grants.
   are gitignored. No secrets in the tree.
 - The app's PIN is a casual-access gate (salted sha256); real secrets —
   host tokens — are AES/GCM-encrypted under AndroidKeyStore.
+- Browser replies are bound to the request that asked for them — a late
+  or foreign reply can't land as someone else's result.
+- While the app is open it arms only the selected host's task tier;
+  other paired machines stay disarmed. A task to an unarmed host is
+  refused — arming is the deliberate act.
+
+### Host knobs (`deploy/controller.env`)
+
+- `STREAM_REMOTE_PERSONALITY` — `bridge` (managed-browser ops) or
+  `agent` (task agent only); decides what `/v1/state` advertises so the
+  app hides buttons a host can't honor.
+- `STREAM_REMOTE_LOG_UTTERANCES=0` — opt out of storing heard phrases
+  (the phrase-evolution loop loses data but transcripts aren't kept).
+- `STREAM_REMOTE_UTTERANCE_RETENTION_S` — how long logged utterances
+  are kept in seconds (default 7 days); the request ledger itself
+  prunes after 24h.
+- `STREAM_REMOTE_EXPECTED_DISPLAY` — require the browser's session to
+  be on this X display (e.g. `:99`), so a browser on the wrong session
+  can't claim the bridge.
+- `STREAM_REMOTE_REQUIRE_TS_LOGIN=1` — additionally require the
+  `Tailscale-User-Login` header `tailscale serve` injects (default off
+  so plain-LAN/TLS pairing works).
+- On the phone, "On-device speech" refuses the networked recognizer —
+  voice never leaves the device when the on-device engine is missing.
 
 ## License
 

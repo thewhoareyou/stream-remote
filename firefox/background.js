@@ -50,8 +50,10 @@ function scheduleReconnect() {
 async function onCommand(msg) {
   const { request_id, generation: gen, deadline_ms, ...cmd } = msg;
   console.error("[sr] cmd", cmd.op, "deadline_ms:", deadline_ms);
-  if (gen !== generation && generation !== 0) {
-    // stale generation: refuse to replay into a new session
+  if (gen < generation) {
+    // stale generation: refuse to replay a command minted by an older
+    // controller session. Newer generations are adopted — the port they
+    // arrive on is the live one by construction.
     reply(request_id, { status: "rejected", code: "stale_generation",
       message: "Command predates this browser session.", observed: {} });
     return;
@@ -131,7 +133,9 @@ async function dispatch(cmd, deadline) {
 
   if (needsNav) {
     await waitForTabComplete(tab.id, deadline).catch(() => {});
-    const state = await queryAdapter(tab.id, { type: "observe" }).catch(() => null);
+    const state = await queryAdapter(tab.id,
+      { type: "observe", expected: cmd.expected_identity || cmd.title })
+      .catch(() => null);
     if (!state)
       return { status: "unknown", code: "adapter_absent",
         message: "Content adapter not present on this tab.", observed: {} };
@@ -153,9 +157,31 @@ async function navigateAndAct(tabId, cmd, url, state, deadline) {
     && state.identity_match === true;
 
   if (!onSeriesPage) {
-    if (state.player === "playing" && state.identity_match === true) {
-      return { status: "ok", code: "already_playing",
-        message: `${wantTitle} is already playing.`, observed: state };
+    // A player for the right title stays in place — resume/verify here
+    // rather than navigating away to the series page.
+    if (state.identity_match === true && state.player !== "none") {
+      if (state.player === "playing" && state.player_time != null) {
+        // "playing" is a snapshot claim; verify the clock advances
+        // before reporting already_playing (frozen video stays paused-
+        // false with a stuck clock).
+        const t0 = state.player_time;
+        await new Promise((r) => setTimeout(r, 1600));
+        const again = await queryAdapter(tabId,
+          { type: "observe", expected: cmd.expected_identity || wantTitle })
+          .catch(() => null);
+        if (again && again.player === "playing"
+            && again.player_time != null
+            && again.player_time > t0 + 0.05) {
+          return { status: "ok", code: "already_playing",
+            message: `${wantTitle} is already playing.`,
+            observed: again };
+        }
+        if (again) state = again;
+      }
+      // paused or frozen: act() resumes/verifies in place
+      return queryAdapter(tabId,
+        { type: "act", op: "watch", deadline,
+          expected: cmd.expected_identity || wantTitle });
     }
     const cur = await browser.tabs.get(tabId).catch(() => null);
     if (!cur || !cur.url || !cur.url.startsWith(url))
@@ -166,7 +192,8 @@ async function navigateAndAct(tabId, cmd, url, state, deadline) {
     // of the deadline for act() to find and click the play control.
     let after = null;
     while (Date.now() < deadline - 10000) {
-      after = await queryAdapter(tabId, { type: "observe" })
+      after = await queryAdapter(tabId,
+        { type: "observe", expected: cmd.expected_identity || wantTitle })
         .catch(() => null);
       if (!after) break;
       if (after.identity_match || after.player !== "none"
@@ -186,12 +213,18 @@ async function navigateAndAct(tabId, cmd, url, state, deadline) {
       message: `${wantTitle}: manual step needed (${state.gate}).`,
       observed: state };
 
-  if (cmd.op === "details")
+  if (cmd.op === "details") {
+    if (state.identity_match !== true)
+      return { status: "unknown", code: "wrong_page",
+        message: `Loaded a page but it does not look like ${wantTitle}.`,
+        observed: state };
     return { status: "ok", code: "details_shown",
       message: `${wantTitle} details page is showing.`, observed: state };
+  }
 
   // watch: find the verified primary action and verify playback advances
-  return queryAdapter(tabId, { type: "act", op: "watch", deadline });
+  return queryAdapter(tabId, { type: "act", op: "watch", deadline,
+    expected: cmd.expected_identity || wantTitle });
 }
 
 connect();

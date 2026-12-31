@@ -38,16 +38,21 @@ class SpeechHelper(
         finished = false
         // createOnDeviceSpeechRecognizer/createSpeechRecognizer may throw or
         // return null on devices without a compatible recognition service.
+        // strictLocal: refuse the networked fallback entirely — audio
+        // never leaves the device when the on-device engine is missing.
         recognizer = try {
             if (onDeviceAvailable)
                 SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx)
             else null
         } catch (e: Exception) {
             null
-        } ?: runCatching { SpeechRecognizer.createSpeechRecognizer(ctx) }
-            .getOrNull()
+        } ?: if (strictLocal(ctx)) null
+             else runCatching { SpeechRecognizer.createSpeechRecognizer(ctx) }
+                .getOrNull()
         if (recognizer == null) {
-            cb.onError("No speech recognizer on this device")
+            cb.onError(if (strictLocal(ctx))
+                "On-device speech unavailable (strict-local is on)"
+                else "No speech recognizer on this device")
             return
         }
         recognizer?.setRecognitionListener(listener)
@@ -60,7 +65,9 @@ class SpeechHelper(
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
             if (Build.VERSION.SDK_INT >= 33) {
                 putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS,
-                    arrayListOf("Bluey", "Disney Plus", "pause", "resume"))
+                    arrayListOf("pause", "resume", "watch", "play",
+                        "next episode", "skip intro", "search",
+                        "volume up", "volume down"))
             }
         }
         try {
@@ -113,6 +120,17 @@ class SpeechHelper(
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "No mic permission"
                 else -> "Recognizer error $error"
             })
+        }
+    }
+
+    companion object {
+        fun strictLocal(ctx: Context): Boolean =
+            ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
+                .getBoolean("strict_local_speech", false)
+
+        fun setStrictLocal(ctx: Context, on: Boolean) {
+            ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
+                .edit().putBoolean("strict_local_speech", on).apply()
         }
     }
 }

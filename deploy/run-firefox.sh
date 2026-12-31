@@ -19,15 +19,33 @@ else
 fi
 export STREAM_REMOTE_SOCK="$RUNTIME_DIR/bridge.sock"
 export DISPLAY="${DISPLAY:-:99}"
-export XAUTHORITY="${XAUTHORITY:-/etc/moonlight-headless/Xauthority}"
+if [ -z "${XAUTHORITY:-}" ]; then
+    if [ -f /etc/moonlight-headless/Xauthority ]; then
+        XAUTHORITY=/etc/moonlight-headless/Xauthority
+    else
+        XAUTHORITY="$HOME/.Xauthority"
+    fi
+fi
+export XAUTHORITY
+SR_DIR="${STREAM_REMOTE_DIR:-$HOME/stream-remote}"
+# Firefox binary: overridable, else probe the common install locations
+# (distro package, ESR, snap) instead of assuming /usr/bin/firefox.
+FIREFOX_BIN="${FIREFOX_BIN:-}"
+if [ -z "$FIREFOX_BIN" ]; then
+    for c in /usr/bin/firefox /usr/bin/firefox-esr \
+             /snap/bin/firefox /usr/lib/firefox/firefox; do
+        [ -x "$c" ] && FIREFOX_BIN="$c" && break
+    done
+fi
+FIREFOX_BIN="${FIREFOX_BIN:-firefox}"
 
 # Repack the unsigned XPI from live firefox/ sources on every launch,
 # so install-addon.py always temp-loads the current extension.
-mkdir -p "$HOME/stream-remote/dist"
-python3 - "$SCRIPT_DIR/../firefox" <<'PY'
+mkdir -p "$SR_DIR/dist"
+python3 - "$SCRIPT_DIR/../firefox" "$SR_DIR/dist" <<'PY'
 import os, sys, zipfile
-src, out = sys.argv[1], os.path.expanduser(
-    "~/stream-remote/dist/stream-remote-unsigned.xpi")
+src, outdir = sys.argv[1], sys.argv[2]
+out = os.path.join(outdir, "stream-remote-unsigned.xpi")
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
     for root, _, files in os.walk(src):
         for f in sorted(files):
@@ -35,7 +53,7 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
             z.write(p, os.path.relpath(p, src))
 PY
 
-/usr/bin/firefox -no-remote -marionette -profile "$PROFILE_DIR" "$@" &
+"$FIREFOX_BIN" -no-remote -marionette -profile "$PROFILE_DIR" "$@" &
 ff_pid=$!
 "$SCRIPT_DIR/install-addon.py" &
 wait "$ff_pid"

@@ -40,8 +40,8 @@ def _clean(q):
 
 def parse(text):
     t = text.strip()
-    if any(p.search(t) for p in _DEVIN):
-        return {"kind": "devin", "text": t}
+    # Media/web intents first — "play jam session on youtube" must not
+    # become a devin task just because it contains the word "session".
     for p in _YT:
         m = p.match(t)
         if m:
@@ -50,6 +50,8 @@ def parse(text):
         m = p.match(t)
         if m:
             return {"kind": "search", "q": _clean(m.group(1))}
+    if any(p.search(t) for p in _DEVIN):
+        return {"kind": "devin", "text": t}
     m = _OPEN.match(t)
     if m:
         return {"kind": "open", "thing": m.group(1).strip()}

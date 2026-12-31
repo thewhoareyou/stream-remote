@@ -39,6 +39,16 @@ if [ -z "$ROLE" ]; then
 fi
 echo "personality: $ROLE"
 
+MISSING=""
+for c in python3 openssl uuidgen; do
+    command -v "$c" >/dev/null || MISSING="$MISSING $c"
+done
+if [ -n "$MISSING" ]; then
+    echo "missing prerequisites:$MISSING" >&2
+    echo "  Debian/Ubuntu/Mint: sudo apt install python3-venv openssl uuid-runtime" >&2
+    exit 1
+fi
+
 if [ "$ROLE" = bridge ]; then
     echo "== native messaging manifest =="
     mkdir -p "$NMH"
@@ -61,6 +71,7 @@ if [ ! -f "$REPO/deploy/controller.env" ]; then
         -e "s|__RUNTIME_DIR__|$RUNTIME_DIR|g" \
         "$REPO/deploy/controller.env.example" \
         > "$REPO/deploy/controller.env"
+    echo "STREAM_REMOTE_PERSONALITY=$ROLE" >> "$REPO/deploy/controller.env"
     chmod 600 "$REPO/deploy/controller.env"
     FRESH_ENV=1
     echo "wrote $REPO/deploy/controller.env"
@@ -70,13 +81,14 @@ fi
 
 echo "== python venv deps =="
 if [ ! -x "$REPO/.venv/bin/python" ]; then
-    echo "no .venv — run: python3 -m venv --without-pip $REPO/.venv &&"
-    echo "  $REPO/.venv/bin/python /tmp/get-pip.py && \\"
-    echo "  $REPO/.venv/bin/pip install -r $REPO/controller/requirements.txt"
-else
-    "$REPO/.venv/bin/pip" install -q -r "$REPO/controller/requirements.txt"
-    echo "deps ok"
+    echo "creating $REPO/.venv"
+    python3 -m venv "$REPO/.venv" || {
+        echo "venv creation failed — Debian/Ubuntu/Mint needs:" >&2
+        echo "    sudo apt install python3-venv" >&2
+        exit 1; }
 fi
+"$REPO/.venv/bin/pip" install -q -r "$REPO/controller/requirements.txt"
+echo "deps ok"
 
 if [ "$ROLE" = bridge ]; then
     echo "== desktop autostart entry =="
@@ -94,12 +106,16 @@ echo "== pairing token =="
 
 echo "== LAN TLS (no-tailscale path) =="
 if [ "$FRESH_ENV" = 1 ]; then
-    "$REPO/deploy/tls.sh" --install-env "$REPO/deploy/controller.env" || true
+    "$REPO/deploy/tls.sh" --install-env "$REPO/deploy/controller.env"
 else
     "$REPO/deploy/tls.sh" --show || true
 fi
 
-cat <<'NEXT'
+TLS_ON=0
+grep -q '^STREAM_REMOTE_TLS_CERT=.\+' "$REPO/deploy/controller.env" \
+    2>/dev/null && TLS_ON=1
+
+cat <<NEXT
 
 == remaining steps ==
 1. Start the controller:  deploy/run-controller.sh
@@ -107,8 +123,26 @@ cat <<'NEXT'
    deploy/stream-remote-controller.service; user-level template, no sudo:
    deploy/stream-remote-controller.user.service — needs
    'loginctl enable-linger' for boot persistence)
-2. Expose it to the phone:  tailscale serve --bg --https=<PORT> http://127.0.0.1:8787
-   (or any HTTPS reverse proxy / reachable base URL)
+2. Reachable endpoint for the phone:
+NEXT
+if [ "$TLS_ON" = 1 ]; then
+    cat <<'NEXT'
+   - LAN (no tailscale): the controller serves HTTPS directly —
+       https://<this machine's LAN IP>:8787
+     the app shows the cert fingerprint at pairing; verify with
+       deploy/tls.sh --show
+   - Via tailscale instead: tailscale serve --bg --https=<PORT> \
+       https+insecure://127.0.0.1:8787
+NEXT
+else
+    cat <<'NEXT'
+   - Via tailscale: tailscale serve --bg --https=<PORT> http://127.0.0.1:8787
+   - Direct LAN HTTPS instead: run deploy/tls.sh --install-env \
+       deploy/controller.env then restart the controller
+NEXT
+fi
+cat <<'NEXT'
+   (any other HTTPS reverse proxy / reachable base URL works too)
 3. Add the host in the app: label + https endpoint + the token above.
 NEXT
 

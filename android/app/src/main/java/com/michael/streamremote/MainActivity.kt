@@ -29,7 +29,7 @@ import javax.net.ssl.SSLException
  */
 class MainActivity : Activity() {
 
-    companion object { const val BUILD = "0.7.2" }
+    companion object { const val BUILD = BuildConfig.VERSION_NAME }
 
     private val executor = Executors.newSingleThreadExecutor()
     // Arm beats must not queue behind long blocking calls (helper
@@ -45,13 +45,13 @@ class MainActivity : Activity() {
     private lateinit var lastResult: TextView
     private var settingPin = false
 
-    /** Presence heartbeat: arms every paired host's task tier while the
-     *  app is in front. Stops on pause — 2 minutes later the hosts
-     *  disarm on their own. */
+    /** Presence heartbeat: arms ONLY the selected host's task tier while
+     *  the app is in front — other paired machines stay disarmed. Stops
+     *  on pause — 2 minutes later that host disarms on its own. */
     private val armBeat = object : Runnable {
         override fun run() {
             netExec.execute {
-                PairingStore.hosts(this@MainActivity).forEach { h ->
+                PairingStore.activeHost(this@MainActivity)?.let { h ->
                     runCatching { RemoteClient.arm(this@MainActivity, h) }
                 }
             }
@@ -103,6 +103,15 @@ class MainActivity : Activity() {
             showLock()
         }
         findViewById<Button>(R.id.btn_unlock).setOnClickListener { tryUnlock() }
+        findViewById<Button>(R.id.btn_strictlocal).setOnClickListener {
+            val on = !SpeechHelper.strictLocal(this)
+            SpeechHelper.setStrictLocal(this, on)
+            refreshStrictLocal()
+            lastResult.text = if (on)
+                "On-device speech only — cloud recognizer disabled"
+            else "Speech may use the network recognizer"
+        }
+        refreshStrictLocal()
 
         if (LockStore.hasPin(this) && !LockStore.unlocked(this)) {
             showLock()
@@ -120,6 +129,12 @@ class MainActivity : Activity() {
                 crash.readText().lines().take(8).joinToString("\n")
             crash.delete()
         }
+    }
+
+    private fun refreshStrictLocal() {
+        findViewById<Button>(R.id.btn_strictlocal).text =
+            "On-device speech: " +
+                if (SpeechHelper.strictLocal(this)) "on" else "off"
     }
 
     private fun showPairing() {
@@ -334,11 +349,35 @@ class MainActivity : Activity() {
                         "v$BUILD · host: ${hs[pos].label}"
                     lastResult.text = "Host: ${hs[pos].label}"
                     checkPerms()
+                    checkCaps()
                 }
                 override fun onNothingSelected(p: AdapterView<*>?) {}
             }
         selectingHost = false
         checkPerms()
+        checkCaps()
+    }
+
+    /** /v1/state capabilities decide which buttons exist for THIS host:
+     *  media ops only make sense when the host has a connected
+     *  browser-pipeline personality. Older hosts (no caps field) keep
+     *  all buttons visible. */
+    private fun checkCaps() {
+        netExec.execute {
+            val caps = runCatching {
+                RemoteClient.state(this@MainActivity)
+            }.getOrNull()?.optJSONObject("capabilities") ?: return@execute
+            val mediaOps = caps.optBoolean("media_ops", true)
+            runOnUiThread {
+                val vis = if (mediaOps) View.VISIBLE else View.GONE
+                findViewById<Button>(R.id.btn_bluey).visibility = vis
+                findViewById<Button>(R.id.btn_pause).visibility = vis
+                findViewById<Button>(R.id.btn_resume).visibility = vis
+                if (!mediaOps)
+                    lastResult.text =
+                        "This host has no media controls — voice tasks only"
+            }
+        }
     }
 
     private var helperMissing = false
@@ -398,30 +437,37 @@ class MainActivity : Activity() {
         }
         findViewById<TextView>(R.id.pair_status).text = "Checking endpoint…"
         netExec.execute {
-            // Probe once: a CA-valid cert just works; an SSL failure on a
-            // self-signed LAN host offers to pin the presented cert (TOFU).
+            // Probe GET /v1/state with the token: a CA-valid cert just
+            // works; an SSL failure on a self-signed LAN host offers to
+            // pin the presented cert (TOFU).
             var pin: String? = null
-            var reachable = true
+            var httpCode = -1
             try {
-                (URL("$endpoint/v1/arm").openConnection()
-                        as HttpURLConnection).apply {
-                    connectTimeout = 5_000; readTimeout = 5_000
-                }.responseCode
+                val c = URL("$endpoint/v1/state").openConnection()
+                        as HttpURLConnection
+                c.connectTimeout = 5_000; c.readTimeout = 5_000
+                c.setRequestProperty("Authorization", "Bearer $token")
+                httpCode = c.responseCode
             } catch (e: SSLException) {
                 pin = RemoteClient.serverCertFingerprint(endpoint)
-                reachable = pin != null
             } catch (e: Exception) {
-                reachable = false
+                httpCode = -1
             }
             val p = pin
             runOnUiThread {
+                val name = label.ifEmpty { "host" }
                 when {
                     p != null -> confirmPin(label, endpoint, token, p)
                     else -> {
                         PairingStore.save(this, label, endpoint, token)
                         showRemote()
-                        lastResult.text = "Paired: ${label.ifEmpty { "host" }}" +
-                            if (reachable) "" else " (host unreachable)"
+                        lastResult.text = when {
+                            httpCode in 200..299 -> "Paired + verified: $name"
+                            httpCode == 401 || httpCode == 403 ->
+                                "Saved: $name (token rejected — check token)"
+                            else -> "Saved offline: $name " +
+                                "(unreachable — checked on first command)"
+                        }
                     }
                 }
             }

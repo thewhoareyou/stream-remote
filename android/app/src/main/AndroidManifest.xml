@@ -10,6 +10,15 @@
         android:name="android.hardware.microphone"
         android:required="false" />
 
+    <!-- API 30+ package visibility: without this the system can't see
+         the speech-recognition service and createSpeechRecognizer /
+         isOnDeviceRecognitionAvailable silently fail. -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
+
     <application
         android:name=".App"
         android:allowBackup="false"

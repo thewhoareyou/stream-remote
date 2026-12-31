@@ -46,18 +46,6 @@ object PhraseTable {
         if (s.isEmpty()) return null
 
         return when {
-            // watch — "open bluey", "play bluey", "put on bluey", "put bluey on"
-            s in setOf(
-                "open bluey", "play bluey", "put on bluey", "put bluey on",
-                "watch bluey",
-            ) -> Parsed("watch", title = "bluey")
-
-            // details — "show bluey details", never a playback control
-            s in setOf(
-                "show bluey details", "bluey details", "bluey info",
-                "show bluey info",
-            ) -> Parsed("details", title = "bluey")
-
             // pause / resume — already-in-state is a successful no-op
             s in setOf("pause", "pause it", "pause that") -> Parsed("pause")
             s in setOf(
@@ -84,6 +72,28 @@ object PhraseTable {
 
             s in setOf("next episode", "next") -> Parsed("next_episode")
             s in setOf("skip intro", "skip the intro") -> Parsed("skip_intro")
+
+            // generic title ops — the host resolves the spoken title
+            // against ITS catalog (incl. aliases); unknown titles come
+            // back as a clear error, not a freeform task
+            s.startsWith("watch ") ->
+                Parsed("watch", title = s.removePrefix("watch "))
+            s.startsWith("put on ") ->
+                Parsed("watch", title = s.removePrefix("put on "))
+            s.startsWith("put ") && s.endsWith(" on") ->
+                Parsed("watch", title =
+                    s.removePrefix("put ").removeSuffix(" on"))
+            s.startsWith("play ") ->
+                Parsed("watch", title = s.removePrefix("play "))
+            s.startsWith("open ") ->
+                Parsed("watch", title = s.removePrefix("open "))
+            s.startsWith("show ") && s.endsWith(" details") ->
+                Parsed("details", title =
+                    s.removePrefix("show ").removeSuffix(" details"))
+            s.endsWith(" details") ->
+                Parsed("details", title = s.removeSuffix(" details"))
+            s.endsWith(" info") ->
+                Parsed("details", title = s.removeSuffix(" info"))
 
             else -> null
         }

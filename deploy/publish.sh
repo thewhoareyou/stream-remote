@@ -5,7 +5,7 @@
 # work-in-progress never leave the private repo.
 #
 #   deploy/publish.sh "release note"   # sync + commit + push
-#   deploy/publish.sh --check          # dry run: show what would change
+#   deploy/publish.sh --check          # true dry run: touch nothing
 set -euo pipefail
 PRIVATE="$(cd "$(dirname "$0")/.." && pwd)"
 PUBLIC="${STREAM_REMOTE_PUBLIC:-$HOME/Code/stream-remote-public}"
@@ -20,16 +20,31 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 git -C "$PRIVATE" archive HEAD | tar -x -C "$tmp"
 
+if [ "${1:-}" = "--check" ]; then
+    # rsync dry-run: list what WOULD change, write nothing, stage nothing
+    rsync -a --delete --itemize-changes --dry-run \
+        --exclude=LICENSE --exclude=.git "$tmp/" "$PUBLIC/" |
+        grep -v '^\.d' || echo "(mirror already in sync)"
+    if ! git -C "$PUBLIC" diff --quiet || ! git -C "$PUBLIC" diff --cached --quiet; then
+        echo "note: mirror has uncommitted changes (would be overwritten)"
+    fi
+    exit 0
+fi
+
+# refuse to clobber mirror-local uncommitted work
+if ! git -C "$PUBLIC" diff --quiet || ! git -C "$PUBLIC" diff --cached --quiet \
+   || [ -n "$(git -C "$PUBLIC" status --porcelain --untracked-files=normal \
+                  -- ':!LICENSE')" ]; then
+    echo "mirror has uncommitted/untracked changes — refusing to overwrite:"
+    git -C "$PUBLIC" status --short | head -20
+    exit 1
+fi
+
 # LICENSE + .git exist only in the public clone — --delete must skip both
 rsync -a --delete --exclude=LICENSE --exclude=.git "$tmp/" "$PUBLIC/"
 
 cd "$PUBLIC"
 git add -A
-if [ "${1:-}" = "--check" ]; then
-    git status --short
-    echo "(dry run — nothing committed)"
-    exit 0
-fi
 if git diff --cached --quiet; then
     echo "public already in sync — nothing to publish"
     exit 0

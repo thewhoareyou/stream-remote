@@ -46,9 +46,21 @@ NAV_OPS = {"watch", "details"}
 VALID_OPS = {"watch", "details", "pause", "resume", "seek",
              "volume_step", "next_episode", "skip_intro"}
 
+# "bridge" hosts drive a managed Firefox; "agent" installs have no media
+# ops. Empty = bridge on Linux, macos on Mac (back-compat).
+PERSONALITY = os.environ.get("STREAM_REMOTE_PERSONALITY", "")
+# Optional hard check on the helper hello's DISPLAY (e.g. ":99") so a
+# stray desktop Firefox can never claim the bridge socket.
+EXPECTED_DISPLAY = os.environ.get("STREAM_REMOTE_EXPECTED_DISPLAY", "")
+# Utterance transcripts aid phrase-table evolution; opt out or bound them.
+LOG_UTTERANCES = os.environ.get("STREAM_REMOTE_LOG_UTTERANCES", "1") != "0"
+UTTERANCE_RETENTION_S = float(
+    os.environ.get("STREAM_REMOTE_UTTERANCE_RETENTION_S", str(7 * 86400)))
+
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 ledger = Ledger(LEDGER_PATH)
-bridge = Bridge(marker=MARKER, expected_uid=EXPECTED_UID)
+bridge = Bridge(marker=MARKER, expected_uid=EXPECTED_UID,
+                expected_display=EXPECTED_DISPLAY)
 
 with open(CATALOG_PATH) as _f:
     CATALOG = json.load(_f)["titles"]
@@ -95,13 +107,36 @@ async def limits(req: Request, call_next):
 async def state(login=Depends(auth)):
     if not login:
         return _err(401, "rejected", "unauthorized", "No valid identity.")
+    media = _media_capable()
     return {
         "status": "ok",
         "session_ready": True,
         "browser_connected": bridge.connected,
         "generation": bridge.generation,
-        "supported_ops": sorted(VALID_OPS),
+        "supported_ops": sorted(VALID_OPS) if media else [],
+        "capabilities": {
+            # installed personality (bridge vs agent vs macos) — what the
+            # host CAN do, independent of whether a browser is live now
+            "media_ops": media,
+            "browser_connected": bridge.connected,
+            "agent": "macos" if _macos_backend() else "linux",
+            "task_armed": time.time() < _armed_until},
         "observed_at": _now().isoformat()}
+
+
+def _resolve_title(spoken: str):
+    """Spoken title -> canonical catalog id. Matches the catalog key,
+    display_name, or any entry in the title's 'aliases' list
+    (case-insensitive, leading 'the/a/an' ignored on BOTH sides)."""
+    def norm(s):
+        return re.sub(r"^(the|a|an)\s+", "", str(s).strip().lower())
+    t = norm(spoken)
+    for tid, entry in CATALOG.items():
+        names = {norm(tid), norm(entry.get("display_name", ""))}
+        names |= {norm(a) for a in entry.get("aliases", [])}
+        if t in names:
+            return tid
+    return None
 
 
 def _validate(body):
@@ -123,7 +158,7 @@ def _validate(body):
     has_seconds = "seconds" in body
     has_points = "points" in body
     if op in ("watch", "details"):
-        if not has_title or body["title"] not in CATALOG:
+        if not has_title or _resolve_title(body["title"]) is None:
             return "title must be an enabled catalog id"
         if has_seconds or has_points:
             return "unexpected argument"
@@ -212,21 +247,25 @@ async def commands(req: Request, login=Depends(auth)):
             return _err(503, "unavailable", "browser_unavailable",
                         "Firefox is not connected to the controller.")
 
-    if _busy.locked():
+    if _busy.locked() or _task_busy.locked():
+        ledger.finish(body["id"], "rejected", "busy",
+                      "Another operation is in flight.", {})
         return _err(409, "rejected", "busy",
-                    "Another command is in flight.")
+                    "Another operation is in flight.")
 
     # Resolve catalog title -> URL/identity on the XPS; the phone never
     # supplies URLs. Extension receives the resolved target only.
     payload = dict(body)
     if body["op"] in NAV_OPS:
-        entry = CATALOG.get(body["title"], {})
+        canonical = _resolve_title(body["title"])
+        entry = CATALOG.get(canonical, {})
         url = entry.get("series_url", "")
         if not url or url.startswith("FILL_IN"):
             ledger.finish(body["id"], "unavailable", "catalog_unset",
                           f"No saved series page for {body['title']} yet.", {})
             return _err(503, "unavailable", "catalog_unset",
                         f"No saved series page for {body['title']} yet.")
+        payload["title"] = canonical
         payload["title_url"] = url
         payload["expected_identity"] = entry.get("expected_identity", "")
 
@@ -258,8 +297,9 @@ async def utterances(req: Request, login=Depends(auth)):
     if not isinstance(matched, bool):
         return _err(422, "rejected", "invalid", "matched must be a bool.")
     op = body.get("op")
-    ledger.log_utterance(login, text.strip(), matched,
-                         op if isinstance(op, str) else None)
+    if LOG_UTTERANCES:
+        ledger.log_utterance(login, text.strip(), matched,
+                             op if isinstance(op, str) else None)
     return {"status": "ok"}
 
 
@@ -305,14 +345,17 @@ async def task(req: Request, login=Depends(auth)):
         return _err(423, "rejected", "disarmed",
                     "Agent disarmed — open the app (armed for "
                     f"{ARM_WINDOW_S}s).")
-    if _task_busy.locked():
-        return _err(409, "rejected", "busy", "A task is already running.")
+    if _task_busy.locked() or _busy.locked():
+        return _err(409, "rejected", "busy",
+                    "Another operation is in flight.")
 
     script = os.environ.get(
         "STREAM_REMOTE_AGENT",
         os.path.join(os.path.dirname(os.path.abspath(__file__)),
                      "..", "agent", "agent.py"))
-    async with _task_busy:
+    # Both locks held for the whole run: the agent and a deterministic
+    # command would otherwise drive the same managed browser at once.
+    async with _task_busy, _busy:
         try:
             proc = await asyncio.create_subprocess_exec(
                 "python3", script, text.strip(),
@@ -396,7 +439,7 @@ async def task_progress(login=Depends(auth)):
         os.environ.get("XDG_RUNTIME_DIR")
         or os.path.join(tempfile.gettempdir(),
                         f"stream-remote-{os.getuid()}"),
-        "agent-progress")
+        "stream-remote", "agent-progress")
     try:
         with open(p) as f:
             return json.loads(f.read())
@@ -418,10 +461,18 @@ async def command_status(request_id: str, login=Depends(auth)):
         "observed": stored["observed"] or {}})
 
 
+def _media_capable() -> bool:
+    """Deterministic media ops exist only on bridge-personality hosts."""
+    if _macos_backend():
+        return False
+    return PERSONALITY != "agent"
+
+
 @app.on_event("startup")
 async def _startup():
     os.makedirs(os.path.dirname(SOCK), exist_ok=True)
     os.chmod(os.path.dirname(SOCK), 0o700)
+    ledger.prune(86400, UTTERANCE_RETENTION_S)
     asyncio.create_task(serve_task())
 
 

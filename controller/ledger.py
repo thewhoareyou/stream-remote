@@ -94,8 +94,13 @@ class Ledger:
             "status": status, "code": code, "message": message,
             "observed": json.loads(observed) if observed else None}
 
-    def prune(self, max_age_s: float = 86400):
+    def prune(self, max_age_s: float = 86400,
+              utterance_max_age_s: float = None):
+        age = max_age_s if utterance_max_age_s is None \
+            else utterance_max_age_s
         with self._lock:
             self._conn.execute("DELETE FROM requests WHERE created < ?",
                                (time.time() - max_age_s,))
+            self._conn.execute("DELETE FROM utterances WHERE created < ?",
+                               (time.time() - age,))
             self._conn.commit()

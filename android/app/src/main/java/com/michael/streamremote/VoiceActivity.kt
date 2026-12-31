@@ -47,7 +47,9 @@ class VoiceActivity : Activity() {
     private val armBeat = object : Runnable {
         override fun run() {
             netExec.execute {
-                PairingStore.hosts(this@VoiceActivity).forEach { h ->
+                // Only the selected host stays armed — background heartbeats
+                // must not arm every paired machine.
+                PairingStore.activeHost(this@VoiceActivity)?.let { h ->
                     runCatching { RemoteClient.arm(this@VoiceActivity, h) }
                 }
             }
@@ -103,6 +105,23 @@ class VoiceActivity : Activity() {
             != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
         } else {
+            maybeAutoStart()
+        }
+    }
+
+    /** One paired host = an unambiguous target — the Listen shortcut
+     *  starts recording immediately instead of requiring a zone tap.
+     *  Multiple hosts keep the zone picker (the tap IS the choice). */
+    private var autoStarted = false
+
+    private fun maybeAutoStart() {
+        val hosts = PairingStore.hosts(this)
+        if (!autoStarted && hosts.size == 1 && phase == Phase.IDLE
+                && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                    == PackageManager.PERMISSION_GRANTED) {
+            autoStarted = true
+            startCapture(hosts[0])
+        } else if (phase == Phase.IDLE) {
             status.text = "Tap a zone to record"
         }
     }
@@ -147,7 +166,7 @@ class VoiceActivity : Activity() {
         requestCode: Int, permissions: Array<String>, grantResults: IntArray,
     ) {
         if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-            status.text = "Tap to record"
+            maybeAutoStart()
         } else {
             phase = Phase.DONE
             status.text = getString(R.string.mic_perm)
@@ -195,6 +214,11 @@ class VoiceActivity : Activity() {
         zoneHost = host
         phase = Phase.LISTENING
         status.text = "Listening → ${host.label}"
+        // Tapping a zone IS the deliberate act — arm that host now so a
+        // task to it isn't refused as disarmed.
+        netExec.execute {
+            runCatching { RemoteClient.arm(this@VoiceActivity, host) }
+        }
         speech = SpeechHelper(this, object : SpeechHelper.Callback {
             override fun onReady() {
                 if (phase != Phase.LISTENING) return
@@ -214,10 +238,15 @@ class VoiceActivity : Activity() {
                     runCatching { RemoteClient.logUtterance(
                         this@VoiceActivity, text, p, zoneHost) }
                 }
-                if (p == null) {
-                    sendTask(text)
-                } else {
-                    send(p)
+                when {
+                    p != null -> send(p)
+                    NEGATION.containsMatchIn(text) -> {
+                        // A negation must never reach the task agent:
+                        // "don't pause" is a dropped utterance, not a task.
+                        appendLog("· \"$text\" — ignored")
+                        toIdle()
+                    }
+                    else -> sendTask(text)
                 }
             }
             override fun onError(message: String) {
@@ -313,5 +342,8 @@ class VoiceActivity : Activity() {
 
     companion object {
         private const val CAPTURE_MS = 10_000L
+        private val NEGATION = Regex(
+            "^\\s*(don't|do not|dont|never mind|cancel|stop)\\b",
+            RegexOption.IGNORE_CASE)
     }
 }

@@ -433,10 +433,13 @@ def vlm_task(m, goal):
                                                    or "Done.")})
             except Exception:
                 pass
-        # same action 3x in a row = probably stuck or already achieved
+        # same action 3x in a row = stuck in a loop — report honestly,
+        # NOT as success (a stuck loop is not a verified completion)
         if len(history) >= 3 and history[-3:] == [action] * 3:
-            return _finish({"status": "ok", "code": "task_done",
-                            "message": f"Applied '{json.dumps(act)[:80]}'."})
+            return _finish({"status": "unknown", "code": "stuck",
+                            "message": f"Kept repeating "
+                                       f"'{json.dumps(act)[:60]}' "
+                                       "without progress."})
         time.sleep(0.2)
     return _finish({"status": "unknown", "code": "step_cap",
                     "message": "Hit the step cap without finishing."})

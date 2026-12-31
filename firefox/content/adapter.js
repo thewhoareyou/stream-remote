@@ -3,7 +3,7 @@
    script owns navigation decisions. */
 "use strict";
 
-const EXPECTED_TITLE_HINTS = ["bluey"];   // catalog titles (lowercase)
+const EXPECTED_TITLE_HINTS = ["bluey"];   // fallback when no expected sent
 
 function visible(el) {
   if (!el) return false;
@@ -58,12 +58,16 @@ function primaryVideo() {
   return vids[0];
 }
 
-function classify() {
+function classify(expected) {
   const url = location.href.toLowerCase();
   const h1 = [...document.querySelectorAll("h1, [data-testid*=title]")]
     .map((e) => (e.textContent || "").trim().toLowerCase()).join(" ");
   const titleText = (document.title || "").toLowerCase() + " " + h1;
-  const identity = EXPECTED_TITLE_HINTS.some((t) => titleText.includes(t));
+  // An expected identity from the command REPLACES the default hints —
+  // a Bluey page must not verify as "the office".
+  const hints = expected ? [String(expected).toLowerCase()]
+                         : EXPECTED_TITLE_HINTS;
+  const identity = hints.some((t) => titleText.includes(t));
 
   const gate = detectGate();
   const video = primaryVideo();
@@ -95,7 +99,10 @@ async function advancing(video, ms = 1600, samples = 3) {
 async function act(op, args) {
   const deadline = args.deadline || (Date.now() + 4000);
   const remain = () => Math.max(0, deadline - Date.now());
-  const state = classify();
+  const expected = args.expected || null;
+  const title = expected || "the video";
+  const obs = () => classify(expected);
+  const state = obs();
 
   if (state.gate)
     return { status: "needs_input", code: state.gate,
@@ -103,28 +110,48 @@ async function act(op, args) {
 
   const video = primaryVideo();
 
+  // Success for targeted ops (watch/details) requires the page to
+  // actually be the requested title — a playing video for a DIFFERENT
+  // show is not a successful "watch the office".
+  const verified = (status, code, message) => {
+    const o = obs();
+    if (o.identity_match !== true)
+      return { status: "unknown", code: "wrong_title",
+        message: `Playing, but the page looks like a different title ` +
+          `(${o.title_hint || "unidentified"}).`, observed: o };
+    return { status, code, message, observed: o };
+  };
+
   if (op === "watch") {
     if (video && !video.paused && await advancing(video))
-      return { status: "ok", code: "already_playing",
-        message: "Already playing.", observed: classify() };
+      return verified("ok", "already_playing",
+        `${title} is already playing.`);
     if (video && video.paused) {
       video.play().catch(() => {});
       if (await advancing(video, Math.min(2000, remain() || 2000)))
-        return { status: "ok", code: "playing",
-          message: "Resumed playback.", observed: classify() };
+        return verified("ok", "playing", `Resumed ${title}.`);
     }
     // On series page: Disney's primary action is
     // a[data-testid="playback-action-button"] (CONTINUE/RESTART/PLAY).
-    // Prefer a resume-style label over RESTART; fall back to acc-name.
+    // Prefer a resume-style label; NEVER auto-click a bare RESTART —
+    // restarting a finished show is not a safe default.
     // The SPA mounts content well after document-complete — poll for
     // the control until ~1.2s before the deadline.
+    const label = (b) => b.getAttribute("aria-label") || "";
+    const actions = () => [...document.querySelectorAll(
+      'a[data-testid="playback-action-button"]')].filter(visible);
+    const isRestart = (b) =>
+      /restart|start over|from the beginning/i.test(label(b));
     const findCtrl = () => {
-      const actions = [...document.querySelectorAll(
-        'a[data-testid="playback-action-button"]')].filter(visible);
-      return actions.find((b) =>
-          /continue|resume|play|watch/i.test(b.getAttribute("aria-label") || ""))
-        || actions[0]
+      const acts = actions();
+      return acts.find((b) =>
+          /continue|resume|play|watch/i.test(label(b)))
+        || acts.find((b) => !isRestart(b))
         || byAccName(["continue", "resume", "play", "watch now"]);
+    };
+    const restartOnly = () => {
+      const acts = actions();
+      return acts.length > 0 && acts.every(isRestart);
     };
     let ctrl = null;
     while (!ctrl && Date.now() < deadline - 1200) {
@@ -140,52 +167,57 @@ async function act(op, args) {
         const v2 = primaryVideo();
         if (v2 && !v2.paused
             && await advancing(v2, Math.min(2500, remain() || 2500)))
-          return { status: "ok", code: "playing",
-            message: "Bluey is playing in Firefox.", observed: classify() };
+          return verified("ok", "playing",
+            `${title} is playing in Firefox.`);
         if (v2 && v2.paused && hasMedia(v2))
           v2.play().catch(() => {});
         await new Promise((r) => setTimeout(r, 350));
       }
       return { status: "unknown", code: "click_unverified",
         message: "Pressed the control but could not verify playback.",
-        observed: classify() };
+        observed: obs() };
     }
+    if (restartOnly())
+      return { status: "needs_input", code: "restart_only",
+        message: `${title} would restart from the beginning —` +
+          " confirm on screen first.",
+        observed: obs() };
     return { status: "unsupported", code: "no_verified_control",
       message: "On the right page but no usable Play control was found.",
-      observed: classify() };
+      observed: obs() };
   }
 
   if (op === "pause") {
     if (!video)
       return { status: "unavailable", code: "no_player",
-        message: "No playing media to pause.", observed: classify() };
+        message: "No playing media to pause.", observed: obs() };
     if (video.paused)
       return { status: "ok", code: "already_paused",
-        message: "Already paused.", observed: classify() };
+        message: "Already paused.", observed: obs() };
     video.pause();
     return { status: "ok", code: "paused", message: "Paused.",
-      observed: classify() };
+      observed: obs() };
   }
 
   if (op === "resume") {
     if (!video)
       return { status: "unavailable", code: "no_player",
-        message: "No player to resume.", observed: classify() };
+        message: "No player to resume.", observed: obs() };
     if (!video.paused)
       return { status: "ok", code: "already_playing",
-        message: "Already playing.", observed: classify() };
+        message: "Already playing.", observed: obs() };
     video.play().catch(() => {});
     if (await advancing(video, Math.min(2000, remain() || 2000)))
       return { status: "ok", code: "playing", message: "Resumed.",
-        observed: classify() };
+        observed: obs() };
     return { status: "unknown", code: "resume_unverified",
-      message: "Resume could not be verified.", observed: classify() };
+      message: "Resume could not be verified.", observed: obs() };
   }
 
   if (op === "seek") {
     if (!video)
       return { status: "unavailable", code: "no_player",
-        message: "No player to seek.", observed: classify() };
+        message: "No player to seek.", observed: obs() };
     const t = video.currentTime;
     const end = video.seekable && video.seekable.length
       ? video.seekable.end(video.seekable.length - 1) : (video.duration || t);
@@ -196,18 +228,18 @@ async function act(op, args) {
     return { status: ok ? "ok" : "unknown",
       code: ok ? "seek_done" : "seek_unverified",
       message: ok ? `Seeked to ${Math.round(target)}s.` : "Seek unverified.",
-      observed: classify() };
+      observed: obs() };
   }
 
   if (op === "volume_step") {
     if (!video)
       return { status: "unavailable", code: "no_player",
-        message: "No player volume to change.", observed: classify() };
+        message: "No player volume to change.", observed: obs() };
     const was = video.volume;
     video.volume = Math.min(1, Math.max(0, was + (args.points || 0) / 100));
     return { status: "ok", code: "volume_set",
       message: `Volume ${Math.round(video.volume * 100)}%.`,
-      observed: { ...classify(), volume: video.volume } };
+      observed: { ...obs(), volume: video.volume } };
   }
 
   if (op === "next_episode" || op === "skip_intro") {
@@ -218,7 +250,7 @@ async function act(op, args) {
       return { status: "unsupported",
         code: op === "next_episode" ? "no_next_control" : "no_skip_control",
         message: "The control is not currently available.",
-        observed: classify() };
+        observed: obs() };
     btn.click();
     return { status: "ok", code: op + "_clicked",
       message: "Control activated.", observed: {} };
@@ -229,7 +261,8 @@ async function act(op, args) {
 }
 
 browser.runtime.onMessage.addListener((req) => {
-  if (req.type === "observe") return Promise.resolve(classify());
+  if (req.type === "observe")
+    return Promise.resolve(classify(req.expected));
   if (req.type === "act") return act(req.op, req);
   return Promise.resolve(null);
 });

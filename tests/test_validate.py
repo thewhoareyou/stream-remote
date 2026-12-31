@@ -66,5 +66,37 @@ class TestValidate(unittest.TestCase):
         self.assertIsNotNone(self.v(fresh(id="not-a-uuid")))
 
 
+class TestTitleResolution(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import app as _app  # noqa
+            cls.r = staticmethod(_app._resolve_title)
+            cls.v = staticmethod(_app._validate)
+        except ImportError:
+            raise unittest.SkipTest("fastapi not importable here")
+
+    def test_canonical_key(self):
+        self.assertEqual(self.r("bluey"), "bluey")
+
+    def test_display_name_case_insensitive(self):
+        self.assertEqual(self.r("BLUEY"), "bluey")
+
+    def test_alias_resolves(self):
+        self.assertEqual(self.r("the bluey show"), "bluey")
+
+    def test_leading_article_ignored(self):
+        self.assertEqual(self.r("The Bluey"), "bluey")
+
+    def test_unknown_title(self):
+        self.assertIsNone(self.r("the office"))
+
+    def test_watch_accepts_alias(self):
+        self.assertIsNone(self.v(fresh(op="watch", title="the bluey show")))
+
+    def test_watch_accepts_display_name(self):
+        self.assertIsNone(self.v(fresh(op="watch", title="Bluey")))
+
+
 if __name__ == "__main__":
     unittest.main()

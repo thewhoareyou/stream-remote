@@ -97,12 +97,27 @@ class TestGrouping(unittest.TestCase):
 
 class TestClustering(unittest.TestCase):
     def test_cluster_phrases_single_linkage(self):
-        phrases = ["a", "b", "c", "d"]
+        items = [("a", frozenset()), ("b", frozenset()),
+                 ("c", frozenset()), ("d", frozenset())]
         vectors = [[1, 0], [0.99, 0.1], [0.98, 0.11], [0, 1]]
-        out = review.cluster_phrases(phrases, vectors, threshold=0.9)
+        out = review.cluster_phrases(items, vectors, threshold=0.9)
         self.assertEqual(out["a"], out["b"])
         self.assertEqual(out["b"], out["c"])  # chained merge
         self.assertNotEqual(out["a"], out["d"])
+
+    def test_op_conflict_blocks_merge(self):
+        # 'play cats' vs 'play dogs' embed nearly identical — the slot
+        # guard, not the model, keeps them in separate episodes.
+        items = [("play cats", {"cats"}), ("play dogs", {"dogs"}),
+                 ("play the cats", {"cats"}), ("skip the ad", set())]
+        identical = [1.0, 0.0]
+        out = review.cluster_phrases(
+            items, [identical, identical, identical, identical],
+            threshold=0.5)
+        self.assertNotEqual(out["play cats"], out["play dogs"])
+        self.assertEqual(out["play cats"], out["play the cats"])
+        # absent op imposes no constraint
+        self.assertEqual(out["play cats"], out["skip the ad"])
 
     def test_cosine(self):
         self.assertAlmostEqual(review._cosine([1, 0], [1, 0]), 1.0)

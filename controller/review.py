@@ -27,8 +27,12 @@ REVIEW_MODEL = os.environ.get(
     os.environ.get("STREAM_REMOTE_MODEL", "ahmadwaqar/holo-3.1:4b"))
 EMBED_MODEL = os.environ.get(
     "STREAM_REMOTE_EMBED_MODEL", "nomic-embed-text")
+# nomic-embed-text is trained with task prefixes — 'clustering:' is the
+# documented one for this use; override for models without prefixes.
+EMBED_PREFIX = os.environ.get(
+    "STREAM_REMOTE_EMBED_PREFIX", "clustering: ")
 EMBED_THRESHOLD = float(
-    os.environ.get("STREAM_REMOTE_EMBED_THRESHOLD", "0.85"))
+    os.environ.get("STREAM_REMOTE_EMBED_THRESHOLD", "0.78"))
 REVIEW_MIN_RAM_MB = int(
     os.environ.get("STREAM_REMOTE_REVIEW_MIN_RAM_MB", "2500"))
 REVIEW_MAX_GPU_USED_MB = int(
@@ -164,11 +168,15 @@ def _cosine(a: list[float], b: list[float]) -> float:
     return dot / ((na * nb) ** 0.5) if na and nb else 0.0
 
 
-def cluster_phrases(phrases: list[str], vectors: list[list[float]],
+def cluster_phrases(items: list, vectors: list[list[float]],
                     threshold: float = EMBED_THRESHOLD) -> dict:
     """Single-linkage clusters over phrase embeddings -> {phrase: cid}.
-    Pure function — tests inject synthetic vectors."""
-    parent = list(range(len(phrases)))
+    items are (phrase, opset) pairs: embeddings are deliberately blind
+    to the variable slot ('play cats' ~ 'play dogs' score like a true
+    paraphrase — measured on nomic), so rows whose resolved ops
+    conflict never merge. Pure function — tests inject vectors."""
+    parent = list(range(len(items)))
+    ops = [set(o) for _, o in items]
 
     def find(i):
         while parent[i] != i:
@@ -178,12 +186,21 @@ def cluster_phrases(phrases: list[str], vectors: list[list[float]],
 
     for i in range(len(vectors)):
         for j in range(i + 1, len(vectors)):
+            pi, pj = find(i), find(j)
+            if pi == pj:
+                continue
+            # Distinct resolved targets ('jazz' vs 'elias orkowski')
+            # are different episodes even when the phrasing embeds
+            # identically — the model cannot see the slot, the ledger
+            # can. Checked on CLUSTER ops: an op-less phrase would
+            # otherwise bridge two conflicting clusters via transitivity.
+            if len(ops[pi] | ops[pj]) > 1:
+                continue
             if _cosine(vectors[i], vectors[j]) >= threshold:
-                pi, pj = find(i), find(j)
-                if pi != pj:
-                    parent[pj] = pi
+                parent[pj] = pi
+                ops[pi] |= ops[pj]
     out = {}
-    for i, phr in enumerate(phrases):
+    for i, (phr, _) in enumerate(items):
         out[phr] = f"c{find(i)}"
     return out
 
@@ -191,15 +208,21 @@ def cluster_phrases(phrases: list[str], vectors: list[list[float]],
 def phrase_clusters(rows: list[dict]) -> dict | None:
     """phrase -> cluster id for every distinct phrase in the window,
     or None when the embed model is unavailable (literal grouping)."""
-    phrases = sorted({
-        (r.get("phrase") or "").lower().strip()[:80]
-        for r in rows if r.get("phrase")})
-    if not phrases:
+    per_phrase = {}
+    for r in rows:
+        phr = (r.get("phrase") or "").lower().strip()[:80]
+        if not phr:
+            continue
+        ops = per_phrase.setdefault(phr, set())
+        if r.get("op"):
+            ops.add(r["op"])  # absent op = no constraint, not an op
+    if not per_phrase:
         return None
-    vectors = _ollama_embed(phrases)
-    if not vectors or len(vectors) != len(phrases):
+    items = sorted(per_phrase.items())
+    vectors = _ollama_embed([EMBED_PREFIX + p for p, _ in items])
+    if not vectors or len(vectors) != len(items):
         return None
-    return cluster_phrases(phrases, vectors)
+    return cluster_phrases(items, vectors)
 
 
 def group_interactions(rows: list[dict], phrase_key: dict = None) -> list[dict]:

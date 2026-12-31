@@ -7,6 +7,7 @@ write as ver=ledger.ACTION_VER: worker ran, then 500, with the retry
 repeating a completed action. Exercise the handler directly, armed,
 with a real interaction ID and a stub worker."""
 import asyncio
+import itertools
 import json
 import os
 import sys
@@ -91,7 +92,6 @@ class TestTaskCompletionWrite(unittest.TestCase):
         with os.fdopen(fd, "w") as f:
             f.write(STUB_AGENT)
         os.environ["STREAM_REMOTE_AGENT"] = self._stub
-        self._ix = 0
 
     def tearDown(self):
         app._armed_until = 0.0
@@ -102,14 +102,17 @@ class TestTaskCompletionWrite(unittest.TestCase):
             os.environ["STREAM_REMOTE_AGENT"] = self._saved_agent
         os.unlink(self._stub)
 
-    def _ix_id(self, n):
-        return f"123e4567-e89b-12d3-a456-42661417{n:04d}"
+    _COUNTER = itertools.count()
 
     def _task(self, text, interaction=True):
-        self._ix += 1
+        # A fresh UUID per CALL (not per test) — the rows persist in
+        # the shared test db and upsert merges on collision.
+        self.last_id = (f"123e4567-e89b-12d3-a456-"
+                        f"{int(time.time()*1000) % 10**8:08d}"
+                        f"{next(self._COUNTER) % 10000:04d}")
         body = {"text": text}
         if interaction:
-            body["interaction"] = self._ix_id(self._ix)
+            body["interaction"] = self.last_id
         return asyncio.run(app.task(Req(body), login="tester"))
 
     def _row(self, interaction):
@@ -121,7 +124,7 @@ class TestTaskCompletionWrite(unittest.TestCase):
         res = self._task("search for bluey")
         self.assertEqual(res.status_code, 200)
         self.assertEqual(json.loads(res.body)["status"], "ok")
-        row = self._row(self._ix_id(1))
+        row = self._row(self.last_id)
         self.assertIsNotNone(row)
         self.assertEqual(row[0], "ok")
         self.assertEqual(row[2], "task:grammar:search")
@@ -131,7 +134,7 @@ class TestTaskCompletionWrite(unittest.TestCase):
         res = self._task("failworker thing")
         self.assertEqual(res.status_code, 200)
         self.assertEqual(json.loads(res.body)["status"], "fail")
-        row = self._row(self._ix_id(2))
+        row = self._row(self.last_id)
         self.assertEqual(row[0], "fail")
         self.assertEqual(row[4], app.ACTION_VER)
 
@@ -140,7 +143,7 @@ class TestTaskCompletionWrite(unittest.TestCase):
         res = self._task("search for bluey")
         self.assertEqual(res.status_code, 200)
         self.assertEqual(json.loads(res.body)["status"], "ok")
-        self.assertIsNotNone(self._row(self._ix_id(3)))
+        self.assertIsNotNone(self._row(self.last_id))
 
     def test_no_interaction_id_still_200(self):
         res = self._task("search for bluey", interaction=False)

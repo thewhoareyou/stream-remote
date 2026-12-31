@@ -1,0 +1,22 @@
+# User-level variant — no sudo needed. Install:
+#   mkdir -p ~/.config/systemd/user
+#   sed -e "s|__STREAM_REMOTE_ROOT__|<repo path>|g" \
+#       deploy/stream-remote-controller.user.service \
+#       > ~/.config/systemd/user/stream-remote-controller.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now stream-remote-controller
+# For boot-before-login persistence, linger must be on:
+#   loginctl enable-linger $USER     (or check: loginctl show-user $USER -p Linger)
+[Unit]
+Description=Stream-remote controller (FastAPI :8787)
+
+[Service]
+Type=exec
+WorkingDirectory=__STREAM_REMOTE_ROOT__/controller
+ExecStart=__STREAM_REMOTE_ROOT__/deploy/run-controller.sh
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target

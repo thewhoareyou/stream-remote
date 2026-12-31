@@ -1,139 +1,159 @@
 # stream-remote
 
-Voice and button remote for a Disney+ tab running in a managed Firefox on a
-headless Linux display, streamed to wherever you watch it (built for a
-Sunshine → Moonlight → car-display rig, but the streaming side is your
-business — this repo is the control plane).
+**Point your phone at a computer and tell it what to do.** "Pause."
+"Watch Bluey." "Play Taskmaster on YouTube." Buttons for the everyday
+stuff, your voice for everything else — and it verifies each action
+actually landed instead of just hoping.
 
-An Android phone talks to a FastAPI controller over Tailscale HTTPS. The
-controller relays commands over a unix socket to a Firefox extension, which
-acts on the page through a DOM adapter — every action is identity-checked
-and verified before it reports success. Phrases that miss the known-ops
-table escalate to an agent: deterministic recipes first, then a bounded
-local-VLM point-and-click loop driven through marionette.
+Built for screens you can't comfortably touch: a headless PC pushing a
+show to the TV over Sunshine → Moonlight, a desktop streamed to a Tesla's
+browser with moonlight-web, a Mac across the house. The streaming side
+is whatever you already run — this is the missing remote for it.
+
+## Why you'd want it
+
+- **Typing on a streamed screen is miserable** — gamepad keyboards,
+  laggy touch, or no input path at all in some clients. Talking to the
+  phone in your pocket isn't.
+- **"Search YouTube for X" is ~5 fragile UI steps** — new tab, find the
+  box, type, submit, click the right result. stream-remote shortcuts the
+  shapes it knows and verifies the ones it has to work out.
+- **It's yours** — no cloud, no account, no subscription, nothing
+  phoning home. When a command needs a model to figure out where to
+  click, it uses a small vision model running on the host itself.
+
+## What it's like to use
+
+An Android app: play/pause/resume/details buttons, a hold-to-talk mic,
+and a Hosts screen if you run more than one machine. You say or tap a
+thing; the phone tells the host; you get back what *actually* happened —
+"paused", "opened YouTube, clicking result 2", "couldn't find the
+player" — not a blind OK.
+
+Things people say to it:
+
+| You say | What happens |
+|---|---|
+| `pause` / `resume` | deterministic op on the active player |
+| `watch Bluey` | resolved against your own catalog on the host |
+| `play the latest Taskmaster on youtube` | opens YouTube search, clicks and verifies playback |
+| `search for quest diagnostics` | opens the results page, picks the right hit |
+| `open spotify` / `open devin` | launches apps on the desktop (macOS) |
+| anything else | a local VLM looks at the screen and clicks — bounded steps, verified after each action |
+
+Missed phrases get logged host-side so the grammar evolves toward how
+you actually talk.
+
+## Set up (~10 minutes)
+
+```bash
+# on each machine you want to control:
+git clone <this repo> && cd stream-remote
+deploy/install.sh        # detects OS; Linux asks bridge vs agent
+deploy/pairing.sh        # prints a pairing token once
+```
+
+Then in the app: **Add host** → the `https://<ip>:8787` it prints +
+the token → **Trust & pair**. Done.
+
+**No Tailscale required.** The installer generates a self-signed cert;
+the phone pins it at pairing (trust-on-first-use — the cert *is* the
+identity). Tailscale Serve works too if you want to reach a host from
+outside the house, and any other HTTPS front is fine — the app just
+needs an `https://` base URL per host.
+
+## What you need
+
+- A machine to control: Linux (headless or desktop — the "bridge"
+  personality manages its own Firefox; "agent" is the lighter install)
+  or macOS.
+- Python 3 and openssl on the host — the installer puts everything else
+  in a venv. macOS also needs Xcode Command Line Tools (it builds a
+  small signed helper for the vision tier).
+- An Android 12+ phone. Build the APK in `android/` with
+  `JAVA_HOME=<jdk21> ANDROID_HOME=<sdk> ./gradlew assembleDebug`
+  (any JDK 17+ + Android SDK cmdline-tools works; output lands in
+  `app/build/outputs/apk/debug/`).
+- Optional: [Ollama](https://ollama.com) with a pointer VLM
+  (`ollama pull ahmadwaqar/holo-3.1:4b`) for freeform voice commands.
+  Without it, every deterministic command and recipe still works.
+
+## Honest limitations
+
+- Ships with a Disney+ page adapter as the concrete streaming example;
+  your catalog of shows lives on the host.
+- The vision tier is a 4B local model — it's genuinely good at "click
+  the thing on screen" but it judges its own verification and can be
+  confidently wrong; it can't replan mid-task.
+- Linux `--bridge` was built for a headless-XFCE rig; on a regular
+  desktop the `--agent` personality is the tested path.
+
+---
+
+## Under the hood
 
 ```
 Phone (press-to-record voice / buttons)
-   │  Tailscale HTTPS, tailnet identity + bearer token
+   │  HTTPS (LAN w/ pinned cert, or Tailscale Serve) + bearer token
    ▼
-controller/        FastAPI on 127.0.0.1 — auth, dedup, SQLite ledger,
-   │               utterance log, /v1/commands · /v1/task · /v1/task/progress
+controller/        FastAPI on the host — auth, dedup, SQLite ledger,
+   │               /v1/commands · /v1/task · /v1/task/progress
    │  unix socket
    ▼
 native-host/       stdlib relay: Firefox native messaging ↔ newline JSON
    │
    ▼
-firefox/           MV2 extension — owns one managed tab; Disney+ adapter
-   │               (content script) acts only on verified page elements
+firefox/           MV2 extension — owns one managed tab; page adapter
+   │               (content script) acts only on verified elements
    ▼
-Disney+ tab on the streaming display
+managed tab on the streaming display
 
-missed phrase ──▶ agent/  recipes ("open X", "play X on youtube")
-                  else: screenshot → local VLM → trusted marionette
-                  click → verify-goal → repeat (bounded steps + time)
+missed phrase ──▶ agent/  shared intent grammar (agent/intents.py):
+                  recipes first ("open X", "play X on youtube"),
+                  else screenshot → local VLM → trusted click →
+                  verify → repeat (bounded steps + time)
 ```
 
-## Ops
+Deterministic ops (`pause`, `resume`, `watch <title>`, `details`) are
+verified against the page — the adapter reports `unsupported` rather
+than guessing. The VLM loop on Linux can only touch the managed browser
+window (marionette-scoped); on macOS it goes through a signed
+`streamremote-helper` broker so only that binary needs OS privacy
+grants.
 
-Deterministic, verified: `watch <title>` (catalog-resolved), `pause`,
-`resume`, `details`. The adapter prefers real media elements over empty
-player shells and only clicks controls it can identify by stable
-attributes — it reports `unsupported` rather than guessing.
+### Repo layout
 
-Escalated tasks: recipes handle known shapes without a model; anything
-else runs the VLM loop (Ollama, `ahmadwaqar/holo-3.1:4b` by default) with
-a verify-goal call after each action. The loop can only touch the managed
-browser window — marionette can't actuate anything outside it.
-
-Every recognized phrase is logged host-side (matched or missed) so the
-phrase table can evolve toward how people actually talk.
-
-## Layout
-
-- `contracts/` — command/result JSON schemas + show catalog (catalog lives
-  on the host; the phone only sends title ids)
+- `contracts/` — command/result JSON schemas + show catalog (lives on
+  the host; the phone only sends title ids)
 - `controller/` — FastAPI app; unix-socket bridge; SQLite ledger;
   session-marker + peer-UID + enrollment checks
 - `native-host/` — stdlib-only relay + native messaging manifest
 - `firefox/` — MV2 extension: connectNative lifecycle, managed-tab
-  ownership, Disney+ adapter
-- `agent/` — task escalation. `intents.py` is the shared utterance→intent
-  grammar every host parses; each OS agent supplies its own executors:
-  `agent.py` (Linux: recipes + VLM loop over marionette, confined to the
-  managed Firefox window), `macos_agent.py` (macOS: `open`/apps/`devin`
-  CLI + a desktop-wide VLM tier through the signed `streamremote-helper`
-  broker — the only binary that ever needs OS privacy grants)
-- `android/` — the phone app: pairing, buttons, press-to-record Listen,
-  live task progress
-- `deploy/` — `install.sh` OS dispatcher, `pairing.sh` token tool,
-  `linux/` + `macos/` platform installers, env templates, launchers
-- `tests/` — python unit tests (`python3 -m unittest discover tests`)
+  ownership, page adapter
+- `agent/` — `intents.py` shared utterance→intent grammar;
+  `agent.py` (Linux marionette executors), `macos_agent.py` (desktop:
+  `open`/apps/`devin` CLI + helper-brokered VLM tier)
+- `android/` — the app: pairing (TOFU cert pinning), buttons, Listen,
+  per-host management, optional PIN + fingerprint gate
+- `deploy/` — `install.sh` OS dispatcher, `pairing.sh`, `tls.sh`,
+  platform installers, service templates (`*.service` + `*.user.service`)
 
-## Install
+### Security posture
 
-One entry point, on each host you want to control:
+- Controller binds loopback by default (LAN mode binds the interface
+  with its own TLS); every endpoint requires a bearer token — only its
+  sha256 lives on the host.
+- Extension sees only catalog-resolved URLs; the phone never sends
+  URLs, selectors, or code.
+- One in-flight browser action; replay-safe request ids; 10s freshness
+  window; no queuing.
+- Agent hands are scoped: marionette to the managed window on Linux,
+  the signed helper on macOS. Verification runs after every action.
+- `deploy/controller.env`, the request ledger, `.venv/`, and `dist/`
+  are gitignored. No secrets in the tree.
+- The app's PIN is a casual-access gate (salted sha256); real secrets —
+  host tokens — are AES/GCM-encrypted under AndroidKeyStore.
 
-    deploy/install.sh            # detects OS; Linux asks which personality
-    deploy/install.sh --bridge   # Linux: managed-Firefox media bridge
-    deploy/install.sh --agent    # Linux: controller + task agent only
-    deploy/install.sh            # macOS: desktop agent (one personality)
+## License
 
-The installer templates repo paths into env files (mode 600, gitignored),
-installs python deps into `.venv`, registers the service mechanism for the
-platform (LaunchAgent on macOS, desktop-autostart for Linux bridge hosts),
-then runs `deploy/pairing.sh` — which generates a phone token, stores only
-its sha256, and prints the token + endpoint instructions once.
-
-`deploy/pairing.sh --rotate` mints a new token (revokes the old phone).
-
-**No tailscale required.** Two supported ways to reach a host:
-
-- **LAN (default on fresh installs)** — `deploy/tls.sh` generates a
-  self-signed cert; the controller serves HTTPS directly on
-  `https://<lan-ip>:8787`. At pairing the app shows the cert's SHA-256
-  and pins it (trust-on-first-use — the cert *is* the identity, so no
-  CA or hostname check is involved). Re-pair if the host regenerates.
-- **Tailscale** — `tailscale serve --bg --https=<PORT>
-  http://127.0.0.1:8787`, endpoint `https://<machine>.<tailnet>:<PORT>`.
-  If the controller's own TLS is also enabled, point tailscale at
-  `https+insecure://127.0.0.1:8787` instead.
-
-Any other HTTPS front (reverse proxy, self-managed cert) works too — the
-app just needs an `https://` base URL per host, and holds a labeled list
-of them so any number and mix of machines works.
-
-Linux bridge hosts then need their managed-Firefox first-run steps
-(profile sign-in, catalog entries) — printed by the installer.
-
-`deploy/run-firefox.sh` repacks `dist/stream-remote-unsigned.xpi` from
-`firefox/` sources and temp-installs it over marionette on every launch —
-the extension always runs current code.
-
-For the agent tier: `STREAM_REMOTE_OLLAMA` points at an Ollama serving a
-pointer VLM (`ollama pull ahmadwaqar/holo-3.1:4b`). Same host or another
-tailnet machine — the Mac used in development serves Ollama over
-`tailscale serve` so the laptop never runs a model.
-
-### macOS variant
-
-`deploy/macos/install.sh` installs the controller as a LaunchAgent — no
-browser pieces; actuation is `open`/`osascript`/the `devin` CLI
-(`devin -r <id> -p` submits a prompt to a session matched from the
-utterance), plus the VLM tier (needs one-time Screen Recording +
-Accessibility grants to `screencapture`, `cliclick`, `osascript`). The
-phone app pairs each host separately and the host spinner picks which
-machine a command goes to.
-
-## Security posture
-
-- Controller binds loopback only; Tailscale Serve terminates HTTPS and
-  asserts identity; every endpoint requires `Tailscale-User-Login` +
-  bearer token (sha256 verifier — the raw token never lives on the host).
-- Extension sees only catalog-resolved URLs; the phone never sends URLs,
-  selectors, or code.
-- One in-flight browser action; request ids are replay-safe; 10s
-  freshness window; no queuing.
-- The agent's hands are marionette actions scoped to the managed Firefox
-  window; verification runs after every action.
-- `deploy/controller.env`, the request ledger, `.venv/`, and `dist/` are
-  gitignored. No secrets in the tree.
+MIT — see [LICENSE](LICENSE).

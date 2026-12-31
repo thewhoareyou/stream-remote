@@ -103,8 +103,10 @@ cat <<'NEXT'
 
 == remaining steps ==
 1. Start the controller:  deploy/run-controller.sh
-   (or install a service — deploy/stream-remote-controller.service is a
-   template; systemd --user works for agent hosts)
+   (or install a service — system template:
+   deploy/stream-remote-controller.service; user-level template, no sudo:
+   deploy/stream-remote-controller.user.service — needs
+   'loginctl enable-linger' for boot persistence)
 2. Expose it to the phone:  tailscale serve --bg --https=<PORT> http://127.0.0.1:8787
    (or any HTTPS reverse proxy / reachable base URL)
 3. Add the host in the app: label + https endpoint + the token above.

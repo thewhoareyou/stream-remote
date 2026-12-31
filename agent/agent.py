@@ -224,7 +224,7 @@ def ollama_chat(messages, model=MODEL):
     scheme, host, port = m.group(1), m.group(2), int(m.group(3) or 443)
     conn = (http.client.HTTPSConnection if scheme == "https"
             else http.client.HTTPConnection)(
-        host, port, timeout=90,
+        host, port, timeout=240,
         **({"context": ssl.create_default_context()}
            if scheme == "https" else {}))
     body = json.dumps({

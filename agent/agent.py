@@ -95,8 +95,9 @@ Every action object MUST also carry "why":"the UI target you intend
 (e.g. 'first video thumbnail')" — a few words, for the user log.
 Rules: act once per reply; when the goal names a website, navigate to
 its domain (e.g. youtube.com) instead of hunting for shortcut icons or
-tiles; click the center of the target; when the goal is visibly
-achieved, reply done."""
+tiles — about: pages ignore page clicks entirely; the browser toolbar
+and address bar are never clickable (use navigate); click the center
+of the target; when the goal is visibly achieved, reply done."""
 
 VERIFY_SYS = ("Look at the screenshot. Reply ONLY with "
               "{\"done\":true,\"message\":\"what was achieved, "
@@ -292,6 +293,56 @@ def ollama_chat(messages, model=MODEL):
     return json.loads(data)["message"]["content"]
 
 
+CLASSIFY_SYS = """Map the request to exactly one intent. Reply ONLY
+with one JSON object, choosing from:
+{"kind":"youtube_play","q":"<video/channel title>"}
+  — wants a YouTube video or channel played/searched/opened
+{"kind":"search","q":"<query>"}
+  — web search / google / look up
+{"kind":"open","thing":"<site or app name>"}
+  — open/launch/start a named site or app
+{"kind":"go_to","thing":"<site name>"}
+  — go to / visit / navigate to a named site
+{"kind":"devin","text":"<full request>"}
+  — about devin, conversations, sessions, threads
+{"kind":"task"}
+  — needs on-screen actions, or you are unsure, or anything else
+Rules: copy the user's words verbatim into q/thing — never translate,
+expand, or guess content; never output actions, keys, or coordinates;
+when unsure, answer task."""
+
+
+def classify_intent(text):
+    """Small-model fuzzy route: on a grammar miss, the local model maps
+    the utterance into the FIXED intent enum only — it can never invent
+    an action. Anything odd falls through to the VLM tier unchanged."""
+    try:
+        out = ollama_chat([
+            {"role": "system", "content": CLASSIFY_SYS},
+            {"role": "user", "content": text}])
+        d = json.loads(out.strip()
+                       .removeprefix("```json").removesuffix("```")
+                       .strip())
+    except Exception:
+        return None
+    if not isinstance(d, dict):
+        return None
+    kind = d.get("kind")
+    if kind == "task":
+        return None
+    if kind in ("youtube_play", "search"):
+        v = d.get("q")
+        if isinstance(v, str) and 0 < len(v) <= 120:
+            return {"kind": kind, "q": v}
+    elif kind in ("open", "go_to"):
+        v = d.get("thing")
+        if isinstance(v, str) and 0 < len(v) <= 80:
+            return {"kind": kind, "thing": v}
+    elif kind == "devin":
+        return {"kind": "devin", "text": text}
+    return None
+
+
 # ---------- deterministic recipes ----------
 
 SITES = {
@@ -384,7 +435,8 @@ def try_intent(m, intent):
         # "open quest diagnostics" -> questdiagnostics.com: a domain
         # guess beats a VLM click-hunt on the new-tab page. Slugs only —
         # arbitrary words must not become navigations.
-        slug = re.sub(r"[^a-z0-9]", "", site)
+        slug = re.sub(r"[^a-z0-9]", "",
+                      re.sub(r"^(?:the|a|an)\s+", "", site))
         if 4 <= len(slug) <= 30 and " " in site.strip():
             m.nav(f"https://{slug}.com/")
             return {"status": "ok", "code": "opened",
@@ -544,6 +596,13 @@ def run(text):
     m = Marionette()
     m.switch_content_tab()
     intent = intents.parse(text)
+    if intent is None:
+        # Grammar missed — the small model gets one shot at mapping the
+        # utterance to a fixed intent before the VLM tier pays real
+        # steps. Cold model: this call pays the same load the first VLM
+        # step would have, so it's never slower than today.
+        _progress("routing request")
+        intent = classify_intent(text)
     r = try_intent(m, intent) if intent else None
     if r is not None:
         _finish(r)

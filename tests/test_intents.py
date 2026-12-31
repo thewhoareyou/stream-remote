@@ -47,6 +47,16 @@ class TestIntentOrdering(unittest.TestCase):
             self.assertEqual(r["kind"], "youtube_play", t)
             self.assertEqual(r["q"], q, t)
 
+    def test_filler_words_normalized(self):
+        # ASR inserts like 'up'/'please' must not break a pattern —
+        # but articles survive ('the a team' keeps its 'the').
+        r = intents.parse("please open up youtube and play cats")
+        self.assertEqual(r["kind"], "youtube_play")
+        self.assertEqual(r["q"], "cats")
+        r = intents.parse("play the a team on youtube")
+        self.assertEqual(r["kind"], "youtube_play")
+        self.assertEqual(r["q"], "the a team")
+
     def test_open_and_go_to(self):
         self.assertEqual(intents.parse("open spotify")["kind"], "open")
         self.assertEqual(intents.parse("go to gmail")["kind"], "go_to")

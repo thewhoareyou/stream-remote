@@ -34,13 +34,23 @@ _DEVIN = (re.compile(r"\bdevin\b", re.I),
           re.compile(r"\b(?:conversation|session|thread)\b", re.I))
 _SITE_TAIL = re.compile(r"\s+(?:website|site)$", re.I)
 
+# Filler ASR inserts that must not break a pattern: "open UP youtube",
+# "PLEASE play". Articles stay — they carry meaning inside titles
+# ("the a team" != "team").
+_FILLER = re.compile(
+    r"\b(?:please|kindly|just|actually|basically|up|hey|um|uh)\b", re.I)
+
+
+def _norm(t):
+    return re.sub(r"\s+", " ", _FILLER.sub(" ", t)).strip()
+
 
 def _clean(q):
     return _SITE_TAIL.sub("", q.strip().rstrip("."))
 
 
 def parse(text):
-    t = text.strip()
+    t = _norm(text)
     # Media/web intents first — "play jam session on youtube" must not
     # become a devin task just because it contains the word "session".
     for p in _YT:

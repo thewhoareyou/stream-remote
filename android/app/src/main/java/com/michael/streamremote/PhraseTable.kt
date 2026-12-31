@@ -46,8 +46,11 @@ object PhraseTable {
         if (s.isEmpty()) return null
 
         return when {
-            // pause / resume — already-in-state is a successful no-op
+            // pause / resume — already-in-state is a successful no-op.
+            // "pause <title>" also pauses: the op is target-agnostic,
+            // the title is just extra words.
             s in setOf("pause", "pause it", "pause that") -> Parsed("pause")
+            s.startsWith("pause ") -> Parsed("pause")
             s in setOf(
                 "resume", "keep playing", "play", "play it", "unpause",
             ) -> Parsed("resume")

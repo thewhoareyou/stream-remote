@@ -159,7 +159,9 @@ def _validate(body):
     has_points = "points" in body
     if op in ("watch", "details"):
         if not has_title or _resolve_title(body["title"]) is None:
-            return "title must be an enabled catalog id"
+            return (f"'{body.get('title')}' is not in the host catalog "
+                    "— say 'play <title> on youtube' instead, or add it "
+                    "to contracts/catalog.json")
         if has_seconds or has_points:
             return "unexpected argument"
     elif op == "seek":

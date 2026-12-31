@@ -9,6 +9,9 @@ class PhraseTableTest {
     @Test fun pauseVariants() {
         assertEquals("pause", PhraseTable.parse("pause")!!.op)
         assertEquals("pause", PhraseTable.parse("pause it")!!.op)
+        // pause is target-agnostic — trailing words don't block it
+        assertEquals("pause", PhraseTable.parse("pause bluey")!!.op)
+        assertEquals("pause", PhraseTable.parse("pause the show")!!.op)
         assertEquals("resume", PhraseTable.parse("resume")!!.op)
         assertEquals("resume", PhraseTable.parse("keep playing")!!.op)
     }

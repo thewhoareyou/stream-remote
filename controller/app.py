@@ -323,12 +323,40 @@ ARM_WINDOW_S = 120
 _armed_until = 0.0
 
 
+def _warm_model() -> None:
+    """Best-effort Ollama preload fired on arm: a task can follow within
+    seconds, so start the pointer model's load now instead of inside the
+    first VLM step. No-op when no Ollama is reachable."""
+    import http.client as _hc
+    m = re.match(r"(https?)://([^/:]+)(?::(\d+))?",
+                 os.environ.get("STREAM_REMOTE_OLLAMA",
+                                "http://127.0.0.1:11434"))
+    model = os.environ.get("STREAM_REMOTE_MODEL",
+                           "ahmadwaqar/holo-3.1:4b")
+    try:
+        conn = (_hc.HTTPSConnection if m.group(1) == "https"
+                else _hc.HTTPConnection)(
+            m.group(2), int(m.group(3) or 443), timeout=240)
+        body = json.dumps({"model": model, "prompt": "",
+                           "stream": False}).encode()
+        conn.putrequest("POST", "/api/generate", skip_host=True)
+        conn.putheader("Host", "localhost:11434")
+        conn.putheader("Content-Type", "application/json")
+        conn.putheader("Content-Length", str(len(body)))
+        conn.endheaders(body)
+        conn.getresponse().read()
+        conn.close()
+    except Exception:
+        pass
+
+
 @app.post("/v1/arm")
 async def arm(login=Depends(auth)):
     global _armed_until
     if not login:
         return _err(401, "rejected", "unauthorized", "No valid identity.")
     _armed_until = time.time() + ARM_WINDOW_S
+    asyncio.get_running_loop().create_task(asyncio.to_thread(_warm_model))
     return {"status": "ok", "armed_until": _armed_until}
 
 

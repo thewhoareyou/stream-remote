@@ -200,9 +200,11 @@ def render_report(episodes: list[dict], model_out: str | None) -> str:
     lines.append("")
     if model_out:
         try:
-            recs = json.loads(model_out.strip()
-                              .removeprefix("```json")
-                              .removesuffix("```").strip())
+            cleaned = re.sub(r"<think>.*?</think>", "",
+                             model_out.strip(), flags=re.S)
+            cleaned = (cleaned.strip().removeprefix("```json")
+                       .removesuffix("```").strip())
+            recs = json.loads(cleaned)
         except Exception:
             recs = None
         if recs and isinstance(recs.get("recommendations"), list):

@@ -117,6 +117,19 @@ async function queryAdapter(tabId, request) {
   return browser.tabs.sendMessage(tabId, request);
 }
 
+/* The adapter lives in the tab's document — if the extension reloaded
+ * after the document did (every Firefox start temp-loads the add-on),
+ * the listener is orphaned: sendMessage says "receiving end does not
+ * exist". The only heal is a fresh document: reload once, retry once. */
+async function healAdapter(tabId, deadline) {
+  await browser.tabs.reload(tabId).catch(() => {});
+  await waitForTabComplete(tabId, deadline).catch(() => {});
+  // document_idle (adapter injection) can lag status=complete a beat
+  await new Promise((r) => setTimeout(r, 800));
+}
+
+const NO_LISTENER = /receiving end does not exist|establish connection/i;
+
 async function dispatch(cmd, deadline) {
   const op = cmd.op;
   const needsNav = op === "watch" || op === "details";
@@ -133,22 +146,39 @@ async function dispatch(cmd, deadline) {
 
   if (needsNav) {
     await waitForTabComplete(tab.id, deadline).catch(() => {});
-    const state = await queryAdapter(tab.id,
-      { type: "observe", expected: cmd.expected_identity || cmd.title })
-      .catch(() => null);
+    const expected = cmd.expected_identity || cmd.title;
+    let state = await queryAdapter(tab.id,
+      { type: "observe", expected }).catch(() => null);
+    if (!state) {
+      await healAdapter(tab.id, deadline);
+      state = await queryAdapter(tab.id,
+        { type: "observe", expected }).catch(() => null);
+    }
     if (!state)
       return { status: "unknown", code: "adapter_absent",
-        message: "Content adapter not present on this tab.", observed: {} };
+        message: "Content adapter not present on this tab.",
+        observed: {} };
     const result = await navigateAndAct(tab.id, cmd, url, state, deadline);
     return result;
   }
 
-  // Non-navigation ops run against the managed tab's adapter
-  const result = await queryAdapter(tab.id,
-    { type: "act", op, seconds: cmd.seconds, points: cmd.points,
-      deadline }).catch((e) => ({ status: "unknown", code: "adapter_error",
-      message: String(e), observed: {} }));
-  return result;
+  // Non-navigation ops run against the managed tab's adapter — one
+  // heal+retry when the listener is genuinely absent (a mid-SPA race
+  // also produces this error; the reload is cheap insurance either way).
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await queryAdapter(tab.id,
+      { type: "act", op, seconds: cmd.seconds, points: cmd.points,
+        deadline }).catch((e) => e);
+    if (!(result instanceof Error) || !NO_LISTENER.test(String(result)))
+      return result instanceof Error
+        ? { status: "unknown", code: "adapter_error",
+            message: String(result), observed: {} }
+        : result;
+    if (attempt === 0) await healAdapter(tab.id, deadline);
+  }
+  return { status: "unknown", code: "adapter_error",
+    message: "Could not establish connection. Receiving end does not exist.",
+    observed: {} };
 }
 
 async function navigateAndAct(tabId, cmd, url, state, deadline) {

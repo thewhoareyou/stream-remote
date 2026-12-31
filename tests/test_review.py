@@ -144,7 +144,10 @@ class TestGates(unittest.TestCase):
         self.assertIn("recent activity", reasons)
 
     def test_streaming_blocks(self):
-        with patch.object(review, "gpu_stats", return_value=(35, 300)), \
+        # Exercise the linux gate explicitly regardless of host OS —
+        # on Darwin the encoder check is vacuous by design.
+        with patch.object(review, "_DARWIN", False), \
+             patch.object(review, "gpu_stats", return_value=(35, 300)), \
              patch.object(review, "mem_available_mb", return_value=5000):
             ok, reasons = review.gates_ok(
                 last_activity=time.time() - 4000,
@@ -152,8 +155,19 @@ class TestGates(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("active stream (encoder)", reasons)
 
+    def test_darwin_skips_gpu_gate(self):
+        with patch.object(review, "_DARWIN", True), \
+             patch.object(review, "gpu_stats",
+                          side_effect=AssertionError("must not call")), \
+             patch.object(review, "mem_available_mb", return_value=5000):
+            ok, reasons = review.gates_ok(
+                last_activity=time.time() - 4000,
+                task_busy=False, cmd_busy=False, player_playing=False)
+        self.assertTrue(ok, reasons)
+
     def test_missing_signals_defer(self):
-        with patch.object(review, "gpu_stats", return_value=None), \
+        with patch.object(review, "_DARWIN", False), \
+             patch.object(review, "gpu_stats", return_value=None), \
              patch.object(review, "mem_available_mb", return_value=None):
             ok, reasons = review.gates_ok(
                 last_activity=0, task_busy=False, cmd_busy=False,

@@ -11,10 +11,13 @@ and cannot execute anything itself.
 import http.client
 import json
 import os
+import platform
 import re
 import subprocess
 import time
 from collections import defaultdict
+
+_DARWIN = platform.system() == "Darwin"
 
 REVIEW_ENABLED = os.environ.get("STREAM_REMOTE_REVIEW", "1") != "0"
 REVIEW_WINDOW = os.environ.get("STREAM_REMOTE_REVIEW_WINDOW", "02:00-05:00")
@@ -94,6 +97,23 @@ def quiet_slot_hour(buckets: list[dict], now: float = None) -> int:
 
 
 def mem_available_mb() -> float | None:
+    if _DARWIN:
+        # vm_stat: free + inactive pages × the reported page size —
+        # the closest macOS analogue to Linux's MemAvailable.
+        try:
+            out = subprocess.run(
+                ["vm_stat"], capture_output=True, text=True,
+                timeout=10).stdout
+            page_kb = 4
+            m = re.search(r"page size of (\d+) bytes", out)
+            if m:
+                page_kb = int(m.group(1)) // 1024
+            vals = {k: int(v) for k, v in
+                    re.findall(r"Pages (\w+):\s+(\d+)\.", out)}
+            pages = vals.get("free", 0) + vals.get("inactive", 0)
+            return pages * page_kb / 1024 if pages else None
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
     try:
         with open("/proc/meminfo") as f:
             for line in f:
@@ -381,15 +401,20 @@ def gates_ok(*, last_activity: float, task_busy: bool, cmd_busy: bool,
         reasons.append("playback signal unavailable")
     elif player_playing:
         reasons.append("playback active")
-    gpu = gpu_stats()
-    if gpu is None:
-        reasons.append("gpu signal unavailable")
+    if _DARWIN:
+        # No Sunshine/nvidia encoder exists on macOS — the gate's
+        # purpose (don't disturb an active stream) is vacuous there.
+        pass
     else:
-        enc, used = gpu
-        if enc > 0:
-            reasons.append("active stream (encoder)")
-        if used > REVIEW_MAX_GPU_USED_MB:
-            reasons.append("gpu memory in use")
+        gpu = gpu_stats()
+        if gpu is None:
+            reasons.append("gpu signal unavailable")
+        else:
+            enc, used = gpu
+            if enc > 0:
+                reasons.append("active stream (encoder)")
+            if used > REVIEW_MAX_GPU_USED_MB:
+                reasons.append("gpu memory in use")
     mem = mem_available_mb()
     if mem is None:
         reasons.append("memory signal unavailable")

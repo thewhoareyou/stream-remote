@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """stream-remote macOS agent — freeform task executor.
 
-Same role as agent.py on the XPS (deterministic recipes first,
-escalation after) but actuation is macOS-native: `open` for apps/URLs
-and the `devin` CLI for driving Devin sessions. No VLM tier here —
-unrecognized shapes report `unsupported` rather than guessing.
+Same role as agent.py on the XPS (shared grammar -> route recall ->
+model router -> deterministic recipes, VLM last) but actuation is
+macOS-native: `open` for apps/URLs, the helper for desktop clicks,
+and the `devin` CLI for driving Devin sessions.
 
 Flagship shape: "open devin, find the conversation related to X, and
 put in this prompt: Y" -> open Devin Desktop, match X against the
@@ -48,6 +48,10 @@ PROGRESS = os.path.join(
         or os.path.join(tempfile.gettempdir(), f"stream-remote-{os.getuid()}"),
     "stream-remote", "agent-progress")
 
+# Phone-generated interaction id — ties this task run back to the
+# controller's interaction ledger (feedback + route memory).
+_INTERACTION = os.environ.get("STREAM_REMOTE_INTERACTION", "")
+
 
 def _progress(line):
     try:
@@ -59,7 +63,10 @@ def _progress(line):
 
 
 def _result(code, message, status="ok"):
-    return {"status": status, "code": code, "message": message}
+    r = {"status": status, "code": code, "message": message}
+    if _INTERACTION:
+        r["interaction"] = _INTERACTION
+    return r
 
 
 def _unsupported(text):
@@ -331,6 +338,8 @@ TRANSCRIPT = os.path.join(
 
 
 def _step_log(rec):
+    if _INTERACTION:
+        rec["interaction"] = _INTERACTION
     try:
         os.makedirs(os.path.dirname(TRANSCRIPT), exist_ok=True)
         with open(TRANSCRIPT, "a") as f:
@@ -437,6 +446,20 @@ def ollama_chat(messages, model=MODEL):
     return data["message"]["content"]
 
 
+def classify_intent(text):
+    """Small-model fuzzy route: on a grammar miss, the local model maps
+    the utterance into the FIXED intent enum only — it can never invent
+    an action. Anything odd falls through to the VLM tier unchanged.
+    Shared grammar lives in intents.py — this file only owns the call."""
+    try:
+        out = ollama_chat([
+            {"role": "system", "content": intents.CLASSIFY_SYS},
+            {"role": "user", "content": text}])
+    except Exception:
+        return None
+    return intents.parse_classify_reply(out)
+
+
 def _parse_action(raw):
     return json.loads(raw.strip().removeprefix("```json")
                       .removesuffix("```").strip())
@@ -452,13 +475,18 @@ def vlm_task(goal):
         _step_log({"task": task_id, "goal": goal, "done": True,
                    "result": result, "elapsed": time.time() - start})
         return result
+    pending_shot = None  # (b64, ts) — verify shot reused as next step's
     for step in range(MAX_STEPS):
         if time.time() - start > STEP_TIMEOUT:
             return _finish({"status": "unknown", "code": "timeout",
                             "message": "Ran out of time mid-task."})
         try:
-            shot = shot_b64()
+            if pending_shot and time.time() - pending_shot[1] < 2.0:
+                shot = pending_shot[0]
+            else:
+                shot = shot_b64()
             size = _SHOT_SIZE
+            pending_shot = None
         except Exception as e:
             return _finish({"status": "unknown", "code": "shot_failed",
                             "message": f"Screenshot failed: {e}"})
@@ -517,11 +545,14 @@ def vlm_task(goal):
             continue
         time.sleep(1.0)
         try:
+            # No "just did X" — knowing what was attempted primes the
+            # model to agree. Judge goal vs frame only; the frame then
+            # becomes the next step's shot (fetched ~0.2s ago anyway).
+            pending_shot = (shot_b64(), time.time())
             v = ollama_chat([
                 {"role": "system", "content": VERIFY_SYS},
-                {"role": "user",
-                 "content": f"Goal: {goal}\nJust did: {json.dumps(act)}",
-                 "images": [shot_b64()]}])
+                {"role": "user", "content": f"Goal: {goal}",
+                 "images": [pending_shot[0]]}])
             vv = _parse_action(v)
             _step_log({"task": task_id, "step": step + 1,
                        "verify": vv})
@@ -553,7 +584,22 @@ def main():
     # Shared grammar: utterance -> intent (agent/intents.py). The
     # executors below are macOS-specific (desktop `open`, helper RPC,
     # devin CLI) — the parsing never forks per-OS.
+    via, recalled = None, None
     intent = intents.parse(text)
+    if intent:
+        via = "grammar"
+    else:
+        # Route memory: the controller's ledger may already know this
+        # paraphrase — a proven recipe costs nothing to reuse.
+        intent, recalled = intents.route_hint()
+        if intent:
+            via = "recall"
+    if intent is None:
+        # Small model gets one shot at the fixed intent enum before
+        # the VLM tier pays real steps.
+        _progress("routing request")
+        intent = classify_intent(text)
+        via = "router" if intent else None
     kind = intent["kind"] if intent else None
     if kind == "devin":
         r = devin_task(intent["text"])
@@ -596,6 +642,12 @@ def main():
     if r is None or (r["status"] == "fail"
                      and r["code"] in ("not_found", "unsupported")):
         r = vlm_task(text)
+    elif intent:
+        # Echo the resolution so the ledger can recall this route for
+        # future paraphrases (and trace feedback back to its source).
+        r["resolved"] = {"via": via, "intent": intent}
+        if recalled:
+            r["recalled"] = recalled
     print(json.dumps(r))
     return 0
 

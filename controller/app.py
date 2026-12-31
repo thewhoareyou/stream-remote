@@ -671,7 +671,10 @@ REVIEW_DIR = os.path.join(
 
 async def _player_state_probe():
     """True if a managed player reports 'playing', False if no player is
-    open, None when the signal can't be obtained (reviewer defers)."""
+    open, None when the signal can't be obtained (reviewer defers).
+    On non-media hosts there IS no managed player — vacuously False."""
+    if not _media_capable():
+        return False
     try:
         r = await bridge.command(
             f"observe-{int(time.time())}", {"op": "observe"}, 2.0)

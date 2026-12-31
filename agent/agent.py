@@ -293,76 +293,17 @@ def ollama_chat(messages, model=MODEL):
     return json.loads(data)["message"]["content"]
 
 
-CLASSIFY_SYS = """Map the request to exactly one intent. Reply ONLY
-with one JSON object, choosing from:
-{"kind":"youtube_play","q":"<video/channel title>"}
-  — wants a YouTube video or channel played/searched/opened
-{"kind":"search","q":"<query>"}
-  — web search / google / look up
-{"kind":"open","thing":"<site or app name>"}
-  — open/launch/start a named site or app
-{"kind":"go_to","thing":"<site name>"}
-  — go to / visit / navigate to a named site
-{"kind":"task"}
-  — needs on-screen actions, or you are unsure, or anything else
-Rules: copy the user's words verbatim into q/thing — never translate,
-expand, or guess content; never output actions, keys, or coordinates;
-when unsure, answer task."""
-
-
-def _valid_intent(d):
-    """Shape-check an intent dict from an untrusted source (model output
-    or the controller's recall hint). Returns a clean intent or None."""
-    if not isinstance(d, dict):
-        return None
-    kind = d.get("kind")
-    if kind in ("youtube_play", "search"):
-        v = d.get("q")
-        if isinstance(v, str) and 0 < len(v) <= 120:
-            return {"kind": kind, "q": v}
-    elif kind in ("open", "go_to"):
-        v = d.get("thing")
-        if isinstance(v, str):
-            # Classifier often keeps the tail word: "quest diagnostics
-            # site" must slug to questdiagnostics.com.
-            v = re.sub(r"\s+(?:website|web ?site|site|page|app)$", "",
-                       v.strip())
-            if 0 < len(v) <= 80:
-                return {"kind": kind, "thing": v}
-    return None
-
-
 def classify_intent(text):
     """Small-model fuzzy route: on a grammar miss, the local model maps
     the utterance into the FIXED intent enum only — it can never invent
     an action. Anything odd falls through to the VLM tier unchanged."""
     try:
         out = ollama_chat([
-            {"role": "system", "content": CLASSIFY_SYS},
+            {"role": "system", "content": intents.CLASSIFY_SYS},
             {"role": "user", "content": text}])
-        d = json.loads(out.strip()
-                       .removeprefix("```json").removesuffix("```")
-                       .strip())
     except Exception:
         return None
-    if isinstance(d, dict) and d.get("kind") == "task":
-        return None
-    return _valid_intent(d)
-
-
-def route_hint():
-    """Controller-supplied recall: a proven recipe from a similar past
-    utterance, plus the source interaction id so its feedback can be
-    traced back. Validated exactly like model output."""
-    raw = os.environ.get("STREAM_REMOTE_ROUTE_HINT")
-    if not raw:
-        return None, None
-    try:
-        d = json.loads(raw)
-    except Exception:
-        return None, None
-    src = d.pop("src", None) if isinstance(d, dict) else None
-    return _valid_intent(d), src if isinstance(src, str) else None
+    return intents.parse_classify_reply(out)
 
 
 # ---------- deterministic recipes ----------
@@ -624,7 +565,7 @@ def run(text):
     else:
         # Route memory: the controller's ledger may already know this
         # paraphrase — a proven recipe costs nothing to reuse.
-        intent, recalled = route_hint()
+        intent, recalled = intents.route_hint()
         if intent:
             via = "recall"
     if intent is None:

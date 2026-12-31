@@ -100,4 +100,6 @@ cat <<'NEXT'
    pops the native dialogs, or toggle it in Privacy & Security.
    The model is local: `ollama pull ahmadwaqar/holo-3.1:4b`
    (override via STREAM_REMOTE_OLLAMA / STREAM_REMOTE_MODEL).
+   The off-hours reviewer also embeds phrases for episode clustering:
+   `ollama pull nomic-embed-text` (STREAM_REMOTE_EMBED_MODEL).
 NEXT

@@ -15,6 +15,8 @@ Kinds:
   go_to         {thing}   "go to/visit/browse to X"
   devin         {text}    anything mentioning devin/conversation/thread
 """
+import json
+import os
 import re
 
 _YT = (
@@ -70,3 +72,73 @@ def parse(text):
     if m:
         return {"kind": "go_to", "thing": m.group(1).strip()}
     return None
+
+
+# ---------- model router + route memory (shared by both agents) ----------
+
+CLASSIFY_SYS = """Map the request to exactly one intent. Reply ONLY
+with one JSON object, choosing from:
+{"kind":"youtube_play","q":"<video/channel title>"}
+  — wants a YouTube video or channel played/searched/opened
+{"kind":"search","q":"<query>"}
+  — web search / google / look up
+{"kind":"open","thing":"<site or app name>"}
+  — open/launch/start a named site or app
+{"kind":"go_to","thing":"<site name>"}
+  — go to / visit / navigate to a named site
+{"kind":"task"}
+  — needs on-screen actions, or you are unsure, or anything else
+Rules: copy the user's words verbatim into q/thing — never translate,
+expand, or guess content; never output actions, keys, or coordinates;
+when unsure, answer task."""
+
+
+def valid_intent(d):
+    """Shape-check an intent dict from an untrusted source (model output
+    or the controller's recall hint). Returns a clean intent or None."""
+    if not isinstance(d, dict):
+        return None
+    kind = d.get("kind")
+    if kind in ("youtube_play", "search"):
+        v = d.get("q")
+        if isinstance(v, str) and 0 < len(v) <= 120:
+            return {"kind": kind, "q": v}
+    elif kind in ("open", "go_to"):
+        v = d.get("thing")
+        if isinstance(v, str):
+            # Classifier often keeps the tail word: "quest diagnostics
+            # site" must slug to questdiagnostics.com.
+            v = re.sub(r"\s+(?:website|web ?site|site|page|app)$", "",
+                       v.strip())
+            if 0 < len(v) <= 80:
+                return {"kind": kind, "thing": v}
+    return None
+
+
+def parse_classify_reply(raw):
+    """Parse one model reply for the router; 'task' and junk both
+    return None so callers fall through to the VLM tier unchanged."""
+    try:
+        d = json.loads(raw.strip()
+                       .removeprefix("```json").removesuffix("```")
+                       .strip())
+    except Exception:
+        return None
+    if isinstance(d, dict) and d.get("kind") == "task":
+        return None
+    return valid_intent(d)
+
+
+def route_hint():
+    """Controller-supplied recall: a proven recipe from a similar past
+    utterance, plus the source interaction id so its feedback can be
+    traced back. Validated exactly like model output."""
+    raw = os.environ.get("STREAM_REMOTE_ROUTE_HINT")
+    if not raw:
+        return None, None
+    try:
+        d = json.loads(raw)
+    except Exception:
+        return None, None
+    src = d.pop("src", None) if isinstance(d, dict) else None
+    return valid_intent(d), src if isinstance(src, str) else None

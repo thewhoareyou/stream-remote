@@ -125,7 +125,7 @@ Install `app/build/outputs/apk/debug/app-debug.apk` on your phone. For a fresh L
 
 - **Lost token** — Run `deploy/pairing.sh --rotate` on the host, restart the controller, and update any paired phones.
 - **Firefox disconnected** — Start the controller first, then the managed Firefox profile on the same display. Check that the extension loaded.
-- **Remote offline for one phrase** — Try a known command. In 0.8.0, an unknown title can look like a connection failure.
+- **Remote offline for one phrase** — Try a known command. In 0.8.1+ an unknown title reports its real rejection reason; in 0.8.0 it can look like a connection failure.
 - **Using Tailscale** — Follow the installer’s instructions for your controller’s HTTP or HTTPS configuration. Pair using the resulting HTTPS address.
 
 </details>

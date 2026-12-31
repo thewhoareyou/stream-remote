@@ -133,6 +133,30 @@ class TestIntentOrdering(unittest.TestCase):
         r = intents.parse("open youtube and play bluey")
         self.assertEqual(r["kind"], "youtube_play")
 
+    def test_word_tail_letters_are_not_padding(self):
+        # Round-7: 'ok' inside 'book'/'hook' once stripped — a filler
+        # needs a separator BEFORE it too, not just \b after.
+        r = intents.parse("open disney plus and play the jungle book")
+        self.assertEqual(r["kind"], "media_play")
+        self.assertEqual(r["q"], "the jungle book")
+        r = intents.parse("open youtube and play hook")
+        self.assertEqual(r["kind"], "youtube_play")
+        self.assertEqual(r["q"], "hook")
+        # controls: real padding still strips, punctuation mixes in
+        r = intents.parse("open youtube and play jazz, please!")
+        self.assertEqual(r["q"], "jazz")
+        r = intents.parse("play ok go on youtube")
+        self.assertEqual(r["q"], "ok go")
+
+    def test_search_without_for_still_names_the_service(self):
+        # 'search X on S' (no 'for') once fell through to a generic
+        # Google search
+        r = intents.parse("search bluey on disney plus")
+        self.assertEqual(r["kind"], "media_search")
+        self.assertEqual(r["service"], "disney plus")
+        r = intents.parse("search bluey on youtube")
+        self.assertEqual(r["kind"], "youtube_search")
+
     def test_titles_ending_in_politeness_words_survive(self):
         # Round-5: a delimited title is verbatim — 'I Want to Thank
         # You' ends before 'on youtube', so every word is content.

@@ -448,6 +448,21 @@ class _Driver:
 _DRV = _Driver()
 
 
+def _open_url(url):
+    """Open a URL in the default browser. Returns None on success or a
+    human-readable failure — the caller decides whether to proceed or
+    report honestly."""
+    try:
+        p = subprocess.run(["open", url], timeout=15)
+    except subprocess.TimeoutExpired:
+        return f"Opening {url} timed out."
+    except OSError as e:
+        return f"Could not open {url}: {e}"
+    if p.returncode:
+        return f"'open {url}' exited {p.returncode}."
+    return None
+
+
 def vlm_task(goal):
     _progress(f"asking the agent: {goal[:60]}")
     task_id = int(time.time())
@@ -487,15 +502,18 @@ def main():
         svc, q = intent["service"], intent["q"]
         url = intents.SITES[svc]
         _progress(f"opening {svc}")
-        subprocess.run(["open", url], timeout=15)
-        time.sleep(2)
-        if kind == "media_search":
-            goal = (f"On {svc}, use its own search to look for "
-                    f"{q!r} and leave the results on screen.")
+        err = _open_url(url)
+        if err:
+            r = _result("launch_failed", err, status="unknown")
         else:
-            goal = (f"On {svc}, find and play {q!r} — it must be "
-                    "actually playing, not just open or paused.")
-        r = vlm_task(goal)
+            time.sleep(2)
+            if kind == "media_search":
+                goal = (f"On {svc}, use its own search to look for "
+                        f"{q!r} and leave the results on screen.")
+            else:
+                goal = (f"On {svc}, find and play {q!r} — it must be "
+                        "actually playing, not just open or paused.")
+            r = vlm_task(goal)
     elif kind == "youtube_play":
         # Jump straight to the results page; the VLM only has to click
         # the first result (1-2 model calls instead of ~8 for
@@ -503,29 +521,41 @@ def main():
         q = intent["q"]
         url = intents.youtube_search_url(q)
         _progress(f"opening youtube results for {q!r}")
-        subprocess.run(["open", url], timeout=15)
-        time.sleep(2)
-        r = vlm_task("On the YouTube results page, click the first "
-                     "video result, then confirm the video is "
-                     "actually playing (not paused, not just open).")
+        err = _open_url(url)
+        if err:
+            r = _result("launch_failed", err, status="unknown")
+        else:
+            time.sleep(2)
+            r = vlm_task("On the YouTube results page, click the first "
+                         "video result, then confirm the video is "
+                         "actually playing (not paused, not just open).")
     elif kind == "youtube_search":
         # An explicit search shows results — it never picks a video.
+        # macOS can't see the page, so this reports the REQUEST made —
+        # not verified results (Linux checks the DOM separately).
         q = intent["q"]
         url = intents.youtube_search_url(q)
         _progress(f"opening youtube results for {q!r}")
-        subprocess.run(["open", url], timeout=15)
-        r = _result("results",
-                    f"Showing YouTube results for {q!r}.")
+        err = _open_url(url)
+        if err:
+            r = _result("launch_failed", err, status="unknown")
+        else:
+            r = _result("opened",
+                        f"Opened the YouTube results page for {q!r} "
+                        "— results not verified.")
     elif kind == "search":
         q = intent["q"]
         url = intents.google_search_url(q)
         _progress(f"opening google results for {q!r}")
-        subprocess.run(["open", url], timeout=15)
-        time.sleep(2)
-        r = vlm_task(
-            "On the Google results page, click the result "
-            f"link that best matches {q!r} (skip ads and "
-            "maps/sponsored panels).")
+        err = _open_url(url)
+        if err:
+            r = _result("launch_failed", err, status="unknown")
+        else:
+            time.sleep(2)
+            r = vlm_task(
+                "On the Google results page, click the result "
+                f"link that best matches {q!r} (skip ads and "
+                "maps/sponsored panels).")
     elif kind == "open":
         r = open_thing(intent["thing"])
         if r["status"] == "fail":

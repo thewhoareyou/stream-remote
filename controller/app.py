@@ -585,6 +585,7 @@ async def task(req: Request, login=Depends(auth)):
             route=route,
             op=op if LOG_UTTERANCES else None,
             service=service,
+            ver=ledger.ACTION_VER,
             source=result.get("recalled"))
     return JSONResponse(status_code=200, content={
         "status": result.get("status", "unknown"),

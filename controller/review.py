@@ -292,6 +292,7 @@ def group_interactions(rows: list[dict], phrase_key: dict = None) -> list[dict]:
             "by_id": {r["interaction_id"]: {
                 "route": r.get("route"), "op": r.get("op"),
                 "service": r.get("service"),
+                "ver": r.get("ver"),
                 "status": r.get("status"),
                 "feedback": r.get("feedback"),
                 "created": r.get("created")} for r in ep},
@@ -361,6 +362,13 @@ def _verify_evidence(rec: dict, valid_ids: set) -> tuple[list, set]:
     return kept, verified
 
 
+# Actions whose meaning changed across releases — rows predating the
+# ver column can't establish which one they recorded (mirrors the
+# ledger's recall gate; kept here so review.py stays importable alone).
+_VER_GATED = {"youtube_play", "youtube_search", "media_play",
+              "media_search"}
+
+
 def render_report(episodes: list[dict], model_out: str | None) -> str:
     day = time.strftime("%Y-%m-%d")
     lines = [f"# Stream Remote — off-hours review ({day})", ""]
@@ -375,11 +383,15 @@ def render_report(episodes: list[dict], model_out: str | None) -> str:
     def _action_of(iid):
         """The action a row proves, with its destination — 'media_play
         on disney plus' and 'media_play on netflix' are different
-        actions, and a media_play is never a media_search."""
+        actions, and a media_play is never a media_search. Rows written
+        before the action-version column can't establish search vs
+        play, so media kinds from them prove nothing."""
         det = by_id.get(iid) or {}
         route = (det.get("route") or "")
         act = (route.split(":")[-1].strip().lower() if route
                else (det.get("op") or "").strip().lower())
+        if act in _VER_GATED and not det.get("ver"):
+            return None
         svc = det.get("service")
         return f"{act} on {svc}" if act and svc else act
 

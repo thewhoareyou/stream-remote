@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS interactions (
     route     TEXT,
     op        TEXT,
     service   TEXT,
+    ver       INTEGER,
     request_id TEXT,
     status    TEXT,
     code      TEXT,
@@ -50,6 +51,14 @@ CREATE TABLE IF NOT EXISTS activity_buckets (
 """
 
 _BUCKET_S = 900  # 15-minute activity buckets
+
+# Action-row format version. v1 records the RESOLVED action kind +
+# canonical service; rows written before it can't establish what
+# action their wording meant (a stored search looked identical to a
+# play), so youtube_*/media_* recall and routine evidence require it.
+ACTION_VER = 1
+_VER_GATED = {"youtube_play", "youtube_search", "media_play",
+              "media_search"}
 
 # Route-recall fillers strip ONLY at the edges of the phrase — leading
 # "please"/"hey" and trailing "please" are ASR padding. Non-ASCII word
@@ -118,14 +127,6 @@ def _slot(tokens: list, arg: list) -> list:
             if tokens[i:i + n] == arg]
 
 
-def _search_frame(frame_tokens: list) -> bool:
-    """True when a recipe's frame (the tokens around the arg slot)
-    says 'search'/'find' — detects media_play rows written before
-    search and play became distinct actions, whose true action can't
-    be established."""
-    return any(w in ("search", "find", "look") for w in frame_tokens)
-
-
 def _bucket(ts: float) -> float:
     return ts - (ts % _BUCKET_S)
 
@@ -142,6 +143,9 @@ class Ledger:
         if "service" not in cols:
             self._conn.execute(
                 "ALTER TABLE interactions ADD COLUMN service TEXT")
+        if "ver" not in cols:
+            self._conn.execute(
+                "ALTER TABLE interactions ADD COLUMN ver INTEGER")
         cols = {r[1] for r in
                 self._conn.execute("PRAGMA table_info(activity_buckets)")}
         if "playback" not in cols:
@@ -195,10 +199,10 @@ class Ledger:
 
     def upsert_interaction(self, interaction_id: str, *, phrase: str = None,
                            route: str = None, op: str = None,
-                           service: str = None, request_id: str = None,
-                           status: str = None, code: str = None,
-                           message: str = None, source: str = None,
-                           attempt: bool = False):
+                           service: str = None, ver: int = None,
+                           request_id: str = None, status: str = None,
+                           code: str = None, message: str = None,
+                           source: str = None, attempt: bool = False):
         """Idempotent per-stage update of a single interaction row. A retry
         or cmd→task escalation with the same id bumps `attempts` instead of
         creating a second row."""
@@ -206,14 +210,15 @@ class Ledger:
         with self._lock:
             self._conn.execute(
                 "INSERT INTO interactions (interaction_id, phrase, route, op,"
-                " service, request_id, status, code, message, attempts,"
-                " source, created, updated)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                " service, ver, request_id, status, code, message,"
+                " attempts, source, created, updated)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 " ON CONFLICT(interaction_id) DO UPDATE SET"
                 "  phrase=COALESCE(excluded.phrase, phrase),"
                 "  route=COALESCE(excluded.route, route),"
                 "  op=COALESCE(excluded.op, op),"
                 "  service=COALESCE(excluded.service, service),"
+                "  ver=COALESCE(excluded.ver, ver),"
                 "  request_id=COALESCE(excluded.request_id, request_id),"
                 "  status=COALESCE(excluded.status, status),"
                 "  code=COALESCE(excluded.code, code),"
@@ -223,8 +228,9 @@ class Ledger:
                 "  updated=excluded.updated",
                 (interaction_id,
                  phrase[:300] if phrase else None, route, op, service,
-                 request_id, status, code, message, 1 if attempt else 0,
-                 source, now, now, 1 if attempt else 0))
+                 ver, request_id, status, code, message,
+                 1 if attempt else 0, source, now, now,
+                 1 if attempt else 0))
             self._conn.commit()
 
     def set_feedback(self, interaction_id: str, verdict: str) -> bool:
@@ -277,30 +283,29 @@ class Ledger:
         new_core_norm = [n for n, _ in new_core]
         with self._lock:
             rows = self._conn.execute(
-                "SELECT interaction_id, phrase, route, op, service"
+                "SELECT interaction_id, phrase, route, op, service, ver"
                 " FROM interactions"
                 " WHERE status='ok' AND (feedback IS NULL OR feedback != 'wrong')"
                 " AND route LIKE 'task:%:%' AND phrase IS NOT NULL"
                 " ORDER BY created DESC LIMIT ?", (limit,)).fetchall()
-        for iid, phr, route, op, svc in rows:
+        for iid, phr, route, op, svc, ver in rows:
             parts = route.split(":")
             if len(parts) != 3 or not op or "[" in phr:
                 continue
             if parts[2] in ("media_play", "media_search") and not svc:
                 continue  # pre-service-column row — can't verify it
+            if parts[2] in _VER_GATED and not ver:
+                # Written before the action-version column — the old
+                # wording can't establish search-vs-play, so the row
+                # never recalls. History is preserved; the first new
+                # request just classifies fresh and writes a v1 row.
+                continue
             param = "q" if parts[2] in ("youtube_play", "youtube_search",
                                         "search", "media_play",
                                         "media_search") else "thing"
             st = [n for n, _ in _edge_strip(_scan(phr)[1])]
             onorm = [n for n, _ in _scan(op)[1]]
             slots = _slot(st, onorm)
-            if (len(slots) == 1 and parts[2] == "media_play"
-                    and _search_frame(
-                        st[:slots[0]] + st[slots[0] + len(onorm):])):
-                # A media_play row whose stored frame says 'search'/
-                # 'find' was written before the actions split — its
-                # action can't be established, so it never recalls.
-                continue
             if " ".join(phr.lower().split()) == new_verbatim:
                 hit = {"kind": parts[2], param: op, "src": iid}
                 if parts[2] in ("media_play", "media_search"):
@@ -346,13 +351,13 @@ class Ledger:
     def interactions_since(self, seconds: float):
         with self._lock:
             rows = self._conn.execute(
-                "SELECT interaction_id, phrase, route, op, service, status,"
-                " code, message, attempts, feedback, created"
+                "SELECT interaction_id, phrase, route, op, service, ver,"
+                " status, code, message, attempts, feedback, created"
                 " FROM interactions"
                 " WHERE created > ? ORDER BY created",
                 (time.time() - seconds,)).fetchall()
         return [dict(zip(("interaction_id", "phrase", "route", "op",
-                          "service", "status", "code", "message",
+                          "service", "ver", "status", "code", "message",
                           "attempts", "feedback", "created"), r))
                 for r in rows]
 

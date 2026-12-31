@@ -6,7 +6,7 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "controller"))
-from ledger import Ledger  # noqa: E402
+from ledger import Ledger, ACTION_VER  # noqa: E402
 
 
 class TestLedger(unittest.TestCase):
@@ -14,6 +14,13 @@ class TestLedger(unittest.TestCase):
         fd, self.path = tempfile.mkstemp(suffix=".db")
         os.close(fd)
         self.ledger = Ledger(self.path)
+
+    def up(self, *a, **kw):
+        """Write an interaction row at the CURRENT action version —
+        unversioned rows simulate pre-versioning history and are only
+        created explicitly."""
+        kw.setdefault("ver", ACTION_VER)
+        self.ledger.upsert_interaction(*a, **kw)
 
     def test_reserve_new_duplicate_conflict(self):
         body = {"id": "a" * 36, "op": "pause", "sent_at": "2026-01-01T00:00:00Z"}
@@ -55,14 +62,14 @@ class TestLedger(unittest.TestCase):
     def test_interaction_lifecycle(self):
         ix = "f" * 36
         # utterance stage
-        self.ledger.upsert_interaction(
+        self.up(
             ix, phrase="skip the ad", status="logged")
         # command stage: same id bumps attempts, fills route/op
-        self.ledger.upsert_interaction(
+        self.up(
             ix, route="cmd:skip_ad", op="skip_ad",
             request_id="a" * 36, attempt=True)
         # result stage
-        self.ledger.upsert_interaction(
+        self.up(
             ix, status="ok", code="skipped", message="Ad skipped.")
         rows = self.ledger.interactions_since(60)
         self.assertEqual(len(rows), 1)
@@ -79,7 +86,7 @@ class TestLedger(unittest.TestCase):
 
     def test_match_route_recall(self):
         src = "a" * 36
-        self.ledger.upsert_interaction(
+        self.up(
             src, phrase="open youtube and play elias orkowski",
             route="task:router:youtube_play", op="elias orkowski",
             status="ok", code="task_done")
@@ -101,14 +108,14 @@ class TestLedger(unittest.TestCase):
         # "just dance" and "dance" are different requests; 猫 and 犬
         # are different requests — fillers only strip at the edges and
         # non-ASCII content words are preserved
-        self.ledger.upsert_interaction(
+        self.up(
             "a" * 36, phrase="on youtube play just dance",
             route="task:router:youtube_play", op="just dance",
             status="ok")
         self.assertIsNone(self.ledger.match_route("play dance on youtube"))
         self.assertIsNotNone(
             self.ledger.match_route("on youtube play just dance"))
-        self.ledger.upsert_interaction(
+        self.up(
             "b" * 36, phrase="play 猫 on youtube",
             route="task:router:youtube_play", op="猫", status="ok")
         # slot recall: the recipe is reused, the arg comes from the
@@ -119,7 +126,7 @@ class TestLedger(unittest.TestCase):
             self.ledger.match_route("play 猫 on youtube"))
 
     def test_match_route_protects_query_slot(self):
-        self.ledger.upsert_interaction(
+        self.up(
             "a" * 36, phrase="play cats on youtube",
             route="task:grammar:youtube_play", op="cats", status="ok")
         # The frame is reused but the op is NEVER replayed verbatim —
@@ -132,7 +139,7 @@ class TestLedger(unittest.TestCase):
     def test_match_route_arg_normalization_collisions(self):
         # The third review's table: normalization once let a near-miss
         # substitute the stored query verbatim.
-        self.ledger.upsert_interaction(
+        self.up(
             "a" * 36, phrase="on youtube play c++",
             route="task:router:youtube_play", op="c++", status="ok")
         hit = self.ledger.match_route("on youtube play c#")
@@ -140,7 +147,7 @@ class TestLedger(unittest.TestCase):
         # 'thank you' used to all-filler-strip out of the slot —
         # now it locates, so a same-frame request recalls the recipe
         # and the arg comes from THIS utterance ("you" stays "you").
-        self.ledger.upsert_interaction(
+        self.up(
             "b" * 36, phrase="on youtube play thank you",
             route="task:router:youtube_play", op="thank you", status="ok")
         hit = self.ledger.match_route("on youtube play you")
@@ -156,7 +163,7 @@ class TestLedger(unittest.TestCase):
         # Round-4: with LOG_UTTERANCES=0 the stored phrase is
         # 'Take me to [url]' — every URL request collides with it.
         # Redacted rows and redacted inputs are both opaque to recall.
-        self.ledger.upsert_interaction(
+        self.up(
             "a" * 36, phrase="take me to [url]",
             route="task:router:go_to", op="https://example.com",
             status="ok")
@@ -168,7 +175,7 @@ class TestLedger(unittest.TestCase):
     def test_match_route_extracts_raw_arg_span(self):
         # 'Simon & Garfunkel': the '&' drops out of the token stream
         # but the extracted arg keeps the raw words of THIS utterance.
-        self.ledger.upsert_interaction(
+        self.up(
             "a" * 36, phrase="on youtube play hall and oates",
             route="task:router:youtube_play", op="hall and oates",
             status="ok")
@@ -177,7 +184,7 @@ class TestLedger(unittest.TestCase):
         self.assertEqual(hit["q"], "simon & garfunkel")
 
     def test_match_route_media_play_recalls_service(self):
-        self.ledger.upsert_interaction(
+        self.up(
             "a" * 36, phrase="open bluey on disney plus",
             route="task:router:media_play", op="bluey",
             service="disney plus", status="ok")
@@ -198,14 +205,14 @@ class TestLedger(unittest.TestCase):
         # Round-5: 'Netflix vs the World on Hulu' — the title contains
         # a service name; scanning the phrase once picked the FIRST
         # service word and recalled netflix. The canonical column wins.
-        self.ledger.upsert_interaction(
+        self.up(
             "a" * 36, phrase="play netflix vs the world on hulu",
             route="task:router:media_play", op="netflix vs the world",
             service="hulu", status="ok")
         hit = self.ledger.match_route("play netflix vs the world on hulu")
         self.assertEqual(hit["service"], "hulu")
         # pre-service-column legacy rows cannot be verified -> skipped
-        self.ledger.upsert_interaction(
+        self.up(
             "b" * 36, phrase="open bluey on disney plus",
             route="task:router:media_play", op="bluey", status="ok")
         self.assertIsNone(
@@ -213,7 +220,7 @@ class TestLedger(unittest.TestCase):
 
     def test_match_route_media_search_stays_a_search(self):
         # Round-6: a stored 'search' must never come back as 'play'.
-        self.ledger.upsert_interaction(
+        self.up(
             "a" * 36, phrase="search for bluey on disney plus",
             route="task:grammar:media_search", op="bluey",
             service="disney plus", status="ok")
@@ -227,32 +234,40 @@ class TestLedger(unittest.TestCase):
         self.assertIsNone(
             self.ledger.match_route("play bluey on disney plus"))
 
-    def test_match_route_skips_unverifiable_legacy_action(self):
-        # A pre-split media_play row whose stored frame says 'search'
-        # cannot establish its action -> skipped entirely.
+    def test_match_route_skips_unversioned_action_rows(self):
+        # Round-7: rows written before the action-version column can't
+        # establish search-vs-play -> they never recall, whatever
+        # their wording. History is preserved; the first new request
+        # just classifies fresh and writes a v1 row.
         self.ledger.upsert_interaction(
-            "a" * 36, phrase="search for bluey on disney plus",
+            "a" * 36, phrase="search for bluey on youtube",
+            route="task:grammar:youtube_play", op="bluey", status="ok")
+        self.ledger.upsert_interaction(
+            "b" * 36, phrase="search for bluey on disney plus",
             route="task:grammar:media_play", op="bluey",
             service="disney plus", status="ok")
-        self.assertIsNone(
-            self.ledger.match_route(
-                "search for bluey on disney plus"))
-        self.assertIsNone(
-            self.ledger.match_route(
-                "could you search for frozen on disney plus"))
-        # a genuine play frame still recalls fine
         self.ledger.upsert_interaction(
-            "b" * 36, phrase="play bluey on disney plus",
+            "c" * 36, phrase="play bluey on disney plus",
             route="task:grammar:media_play", op="bluey",
             service="disney plus", status="ok")
-        hit = self.ledger.match_route("play bluey on disney plus")
-        self.assertEqual(hit["kind"], "media_play")
+        for phr in ("could you search for frozen on youtube",
+                    "search for bluey on disney plus",
+                    "play bluey on disney plus"):
+            self.assertIsNone(self.ledger.match_route(phr), phr)
+        # a versioned write recalls normally — search stays search
+        self.up("d" * 36, phrase="search for bluey on disney plus",
+                route="task:grammar:media_search", op="bluey",
+                service="disney plus", status="ok")
+        hit = self.ledger.match_route(
+            "could you search for frozen on disney plus")
+        self.assertEqual(hit["kind"], "media_search")
+        self.assertEqual(hit["service"], "disney plus")
 
     def test_match_route_never_replays_episode_args(self):
         # The review's bug: Jaccard matched "season 1 episode 2" to a
         # stored "...episode 1" recipe at 0.875 and served episode 1.
         # Now: same frame + different slot words extracts the NEW arg.
-        self.ledger.upsert_interaction(
+        self.up(
             "a" * 36, phrase="play bluey season 1 episode 1 on youtube",
             route="task:grammar:youtube_play",
             op="bluey season 1 episode 1", status="ok")
@@ -266,7 +281,7 @@ class TestLedger(unittest.TestCase):
         # The follow-up review's case: "season 1 episode 2" and
         # "season 2 episode 1" share the same word MULTISET — only
         # ordered comparison separates them.
-        self.ledger.upsert_interaction(
+        self.up(
             "a" * 36, phrase="play bluey season 1 episode 2 on youtube",
             route="task:grammar:youtube_play",
             op="bluey season 1 episode 2", status="ok")
@@ -278,7 +293,7 @@ class TestLedger(unittest.TestCase):
             "on youtube play bluey season 1 episode 2"))
 
     def test_match_route_rejects_negations(self):
-        self.ledger.upsert_interaction(
+        self.up(
             "a" * 36, phrase="play bluey on youtube",
             route="task:grammar:youtube_play", op="bluey", status="ok")
         for phr in ("do not play bluey on youtube",
@@ -288,7 +303,7 @@ class TestLedger(unittest.TestCase):
                     "cancel play bluey on youtube"):
             self.assertIsNone(self.ledger.match_route(phr), phr)
         # titles containing "not"/"dont"/"don't" are not negations
-        self.ledger.upsert_interaction(
+        self.up(
             "b" * 36, phrase="play not like us on youtube",
             route="task:grammar:youtube_play", op="not like us",
             status="ok")
@@ -315,7 +330,7 @@ class TestLedger(unittest.TestCase):
 
     def test_match_route_exclusions(self):
         def add(iid, **kw):
-            self.ledger.upsert_interaction(iid, phrase="open reddit", **kw)
+            self.up(iid, phrase="open reddit", **kw)
         add("a" * 36, route="task:router:go_to", op="reddit", status="ok")
         # pure-VLM rows carry no recipe
         add("b" * 36, route="task", status="ok")
@@ -328,10 +343,10 @@ class TestLedger(unittest.TestCase):
         self.assertIsNone(self.ledger.match_route("open reddit"))
 
     def test_feedback_poisons_recall_source(self):
-        self.ledger.upsert_interaction(
+        self.up(
             "a" * 36, phrase="open reddit", route="task:router:go_to",
             op="reddit", status="ok")
-        self.ledger.upsert_interaction(
+        self.up(
             "b" * 36, phrase="open reddit", route="task:recall:go_to",
             op="reddit", status="ok", source="a" * 36)
         self.ledger.set_feedback("b" * 36, "wrong")

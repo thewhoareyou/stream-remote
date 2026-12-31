@@ -42,7 +42,7 @@ _TAIL_OPT = (r"(?:(?:please|thanks|thank\s+you|kindly|ok|okay)\b"
 # the site_url guard below consume it, so a new verb can't leak
 # through a list one of them forgot to update.
 _PLAY = r"(?:play|watch|put\s+on|show\s+me|listen(?:\s+to)?|" \
-        r"search\s+for|find)"
+        r"search(?:\s+for)?|find)"
 _SEARCH_VERBS = ("search", "find")
 _YT = (
     re.compile(r"open\s+(?:up\s+)?youtube\s+(?:and|to)\s+"
@@ -115,11 +115,15 @@ _LEAD_FILLER = re.compile(
     re.I)
 # Only single-word padding strips from a captured arg's tail — "thank
 # you"/"thank"/"you" are too title-shaped to eat ("I Want to Thank
-# You", "Someone Like You"). Punctuation mixes freely with the words
-# ("jazz, please") since it can never be title content at the tail.
-# Outside an arg boundary the same words stay consumable via _TAIL_OPT.
+# You", "Someone Like You"). A filler word must be preceded by
+# whitespace or punctuation, not just followed by \b — "book"/"hook"
+# must not lose their trailing "ok". Punctuation mixes freely with
+# the words ("jazz, please") since it can never be title content at
+# the tail. Outside an arg boundary the same words stay consumable
+# via _TAIL_OPT.
 _TAIL_TOK = re.compile(
-    r"(?:(?:please|thanks|kindly|ok|okay)\b|[\s.,!?])+$", re.I)
+    r"(?:[\s.,!?]+(?:please|thanks|kindly|ok|okay)\b)+[\s.,!?]*$",
+    re.I)
 _FILLER_WORDS = {"please", "thanks", "thank", "you", "kindly",
                  "ok", "okay"}
 
@@ -130,7 +134,7 @@ def _norm(t):
 
 
 def _arg_clean(q):
-    q = q.strip().rstrip(".")
+    q = q.strip().rstrip(".,")
     while True:
         m = _TAIL_TOK.search(q)
         if not m:

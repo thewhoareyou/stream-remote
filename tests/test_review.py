@@ -226,9 +226,10 @@ class TestReport(unittest.TestCase):
 
     @staticmethod
     def _ep(iids, route="task:x", ops=None, corrections=0,
-            statuses=None, first=1.0, span=1.0, service=None):
+            statuses=None, first=1.0, span=1.0, service=None, ver=1):
         """Synthetic episode; `first`+`span` place the rows in time so
-        session-building (>600s gap = new session) can be exercised."""
+        session-building (>600s gap = new session) can be exercised.
+        `ver` simulates pre-versioning history when None."""
         statuses = statuses or ["ok:x"] * len(iids)
         ops = (ops or []) + [None] * (len(iids) - len(ops or []))
         return {"episode_size": len(iids), "route": route,
@@ -237,7 +238,7 @@ class TestReport(unittest.TestCase):
                 "statuses": statuses, "user_corrections": corrections,
                 "ops": [o for o in ops if o],
                 "by_id": {i: {"route": route, "op": ops[k],
-                              "service": service,
+                              "service": service, "ver": ver,
                               "status": statuses[k].split(":")[0],
                               "feedback": ("wrong" if corrections
                                            else None),
@@ -427,6 +428,22 @@ class TestReport(unittest.TestCase):
                '"target":"media_play","evidence":["' + i1 + '","' + i2
                + '"],"proposed_change":"p","never":"n",'
                '"disproof_test":"t"}]}')
+        self.assertIn("Held back", review.render_report(eps, out))
+
+    def test_unversioned_media_rows_give_no_evidence(self):
+        # Round-7: searches recorded by the OLD controller (no ver)
+        # were stamped as plays — they can't establish which action
+        # ran, so they evidence nothing at all.
+        i1, i2 = "a" * 36, "b" * 36
+        eps = [self._ep([i1], route="task:grammar:media_play",
+                        ops=["bluey"], service="disney plus", ver=None),
+               self._ep([i2], route="task:grammar:media_play",
+                        ops=["frozen"], service="disney plus",
+                        first=900.0, ver=None)]
+        out = ('{"recommendations":[{"kind":"routine","summary":"s",'
+               '"target":"media_play on disney plus","evidence":["'
+               + i1 + '","' + i2 + '"],"proposed_change":"p",'
+               '"never":"n","disproof_test":"t"}]}')
         self.assertIn("Held back", review.render_report(eps, out))
 
 

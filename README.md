@@ -1,194 +1,184 @@
-# stream-remote
+# Stream Remote
 
-**Point your phone at a computer and tell it what to do.** "Pause."
-"Watch The Office." "Play MrBeast on YouTube." Buttons for the everyday
-stuff, your voice for everything else — and it verifies each action
-actually landed instead of just hoping.
+**Talk to your phone. Control your computer.**
 
-Built for screens you can't comfortably touch: a headless PC pushing a
-show to the TV over Sunshine → Moonlight, a desktop streamed to a Tesla's
-browser with moonlight-web, a Mac across the house. The streaming side
-is whatever you already run — this is the missing remote for it.
+Stream Remote turns your Android phone into a voice remote for **Firefox on Linux** or **desktop apps on macOS**. It’s free, open source, and self-hosted. No Mac, subscription, or AI API key required.
 
-## Why you'd want it
+Missed a line while watching a show through Moonlight? Tap **Listen** on your phone and say **“Go back ten seconds.”** Firefox rewinds the show on your Linux PC. Your keyboard can stay in the other room.
 
-- **Typing on a streamed screen is miserable** — gamepad keyboards,
-  laggy touch, or no input path at all in some clients. Talking to the
-  phone in your pocket isn't.
-- **"Search YouTube for X" is ~5 fragile UI steps** — new tab, find the
-  box, type, submit, click the right result. stream-remote shortcuts the
-  shapes it knows and verifies the ones it has to work out.
-- **It's yours** — no cloud, no account, no subscription, nothing
-  phoning home. When a command needs a model to figure out where to
-  click, it uses a small vision model running on the host itself.
+**Local AI is optional.** Playback controls work without a model. For requests like “Click the first video,” run a vision model on your own computer with [Ollama](#optional-local-ai).
 
-## What it's like to use
-
-An Android app: play/pause/resume/details buttons, a hold-to-talk mic,
-and a Hosts screen if you run more than one machine. You say or tap a
-thing; the phone tells the host; you get back what *actually* happened —
-"paused", "opened YouTube, clicking result 2", "couldn't find the
-player" — not a blind OK.
-
-Things people say to it:
-
-| You say | What happens |
-|---|---|
-| `pause` / `resume` | deterministic op on the active player |
-| `watch The Office` | resolved against your own catalog on the host |
-| `play MrBeast on youtube` | opens YouTube search, clicks and verifies playback |
-| `search for tonight's nba scores` | opens the results page, picks the right hit |
-| `open spotify` / `open slack` | launches apps on the desktop (macOS) |
-| anything else | a local VLM looks at the screen and clicks — bounded steps, verified after each action |
-
-Missed phrases get logged host-side so the grammar evolves toward how
-you actually talk.
+[Voice commands](#voice-commands) · [Set up your computer](#setup) · [Build the Android app](#android-app) · [Privacy](#privacy-and-control)
 
 <p align="center">
-  <img src="docs/screenshots/remote.png" width="230" alt="Remote — buttons and mic"/>
-  <img src="docs/screenshots/listen.png" width="230" alt="Listen — tap to record"/>
-  <img src="docs/screenshots/hosts.png" width="230" alt="Hosts — paired machines"/>
+  <img src="docs/screenshots/remote.png" width="26%" alt="Android remote with microphone, Bluey, Pause and Resume buttons">
+  <img src="docs/screenshots/listen.png" width="26%" alt="Listen screen with a large tap target for the media PC">
+  <img src="docs/screenshots/hosts.png" width="26%" alt="Hosts screen for choosing or adding a computer">
+  <br>
+  <em>Remote, Listen and Hosts in the Android app (0.7.2).</em>
 </p>
 
-<p align="center">
-  <img src="docs/screenshots/tofu.png" width="300" alt="Trust & pair — self-signed cert fingerprint"/>
-  <img src="docs/screenshots/command-result.png" width="300" alt="A command reports what actually happened"/>
-</p>
+## Voice commands
 
-*Real captures, not mockups: the remote screen, tap-to-talk listen,
-per-host management, the trust-on-first-use cert dialog you get on a
-plain LAN (no tailscale needed), and an honest result — that host had no
-managed browser connected, and the app says so.*
+| Say this on Android | What the computer does | Where it works |
+| --- | --- | --- |
+| “Open Bluey” | Finds the show in your catalog and tries to start or resume it | Linux media bridge |
+| “Pause” or “Resume” | Controls the current video | Linux media bridge |
+| “Go back ten seconds” | Rewinds the current video | Linux media bridge |
+| “Skip the intro” | Presses the skip control when it appears | Linux media bridge |
+| “Show me jazz on YouTube” | Searches YouTube and tries the first video result | Linux Firefox |
+| “Launch Spotify” | Opens the installed app | macOS |
+| “Click the first video” | Uses a screenshot to locate the target and click it | Linux Firefox or macOS with Ollama |
 
-## Set up (~10 minutes)
+The Linux media bridge currently supports **Disney+ in Firefox**. Edit [the show catalog](contracts/catalog.json) to add a series URL, the title shown on the page, and spoken aliases. Restart the controller after editing. Streaming services still require their own accounts and access.
 
-```bash
-# on each machine you want to control:
-git clone <this repo> && cd stream-remote
-deploy/install.sh        # detects OS; Linux asks bridge vs agent
-deploy/pairing.sh        # prints a pairing token once
+In 0.8.0, Android treats “open” and “play” as show requests. Use **“Launch”** for Mac apps and **“Show me … on YouTube”** for YouTube searches.
+
+## Setup
+
+**0.8.0 is a preview you build from source.** You need an Android 12+ phone and one computer you want to control. On that computer, install Git, Python 3 with `venv`, and OpenSSL. Start on a trusted local network. Tailscale is optional.
+
+```sh
+cd "$HOME"
+git clone https://github.com/thewhoareyou/stream-remote.git
+cd stream-remote
 ```
 
-Then in the app: **Add host** → the `https://<ip>:8787` it prints +
-the token → **Trust & pair**. Done.
+Choose **one** setup below. Save the pairing token printed by the installer. It appears once. Keep the controller running while you pair.
 
-**No Tailscale required.** The installer generates a self-signed cert;
-the phone pins it at pairing (trust-on-first-use — the cert *is* the
-identity). Tailscale Serve works too if you want to reach a host from
-outside the house, and any other HTTPS front is fine — the app just
-needs an `https://` base URL per host.
+<details>
+<summary><strong>Linux media PC</strong> · Disney+ playback, Sunshine and Moonlight</summary>
 
-## What you need
+Use this mode for a Linux desktop or a dedicated streaming session. It needs Firefox 120+ and `uuidgen`. On Mint, Ubuntu or Debian, the packages for the Python environment and UUID tool are `python3-venv` and `uuid-runtime`.
 
-- A machine to control: Linux (headless or desktop — the "bridge"
-  personality manages its own Firefox; "agent" is the lighter install)
-  or macOS.
-- Python 3 and openssl on the host — the installer puts everything else
-  in a venv. macOS also needs Xcode Command Line Tools (it builds a
-  small signed helper for the vision tier).
-- An Android 12+ phone. Build the APK in `android/` with
-  `JAVA_HOME=<jdk21> ANDROID_HOME=<sdk> ./gradlew assembleDebug`
-  (any JDK 17+ + Android SDK cmdline-tools works; output lands in
-  `app/build/outputs/apk/debug/`).
-- Optional: [Ollama](https://ollama.com) with a pointer VLM
-  (`ollama pull ahmadwaqar/holo-3.1:4b`) for freeform voice commands.
-  Without it, every deterministic command and recipe still works.
+```sh
+deploy/install.sh --bridge
+deploy/run-controller.sh
+```
 
-## Honest limitations
+Run the controller in the desktop session you want to control. In a second terminal in that session, start the managed Firefox profile and sign in to Disney+.
 
-- Ships with a Disney+ page adapter as the concrete streaming example;
-  your catalog of shows (titles + spoken aliases) lives on the host in
-  `contracts/catalog.json`.
-- The vision tier is a 4B local model — it's genuinely good at "click
-  the thing on screen" but it judges its own verification and can be
-  confidently wrong; it can't replan mid-task.
-- Linux `--bridge` was built for a headless-XFCE rig; on a regular
-  desktop the `--agent` personality is the tested path.
+```sh
+cd "$HOME/stream-remote"
+deploy/run-firefox.sh
+```
 
----
+The launcher loads the extension on startup. If it fails, use Firefox’s `about:debugging` → **This Firefox** → **Load Temporary Add-on** and select [firefox/manifest.json](firefox/manifest.json).
 
-## Under the hood
+For a virtual display such as `:99`, set `DISPLAY=:99` and `STREAM_REMOTE_EXPECTED_DISPLAY=:99` in `deploy/controller.env` before starting the controller. Use the matching display and Xauthority when launching Firefox manually.
+
+Sunshine and Moonlight handle the picture and sound. Stream Remote sends commands directly to the computer. The same setup works with Moonlight Web or a screen plugged into the PC.
+
+</details>
+
+<details>
+<summary><strong>Linux browser control</strong> · Use Firefox without the Disney+ extension</summary>
+
+This mode needs `uuidgen` and a Firefox instance with Marionette enabled. Use a dedicated Firefox profile for automation. Start the controller, then launch that profile with `-marionette` in another terminal.
+
+```sh
+deploy/install.sh --agent
+deploy/run-controller.sh
+```
+
+Try **“Go to YouTube”** once paired. This mode omits the media buttons. Linux automation stays inside Firefox.
+
+</details>
+
+<details>
+<summary><strong>macOS desktop</strong> · Launch apps and control the screen</summary>
+
+Install Xcode Command Line Tools first. Run the installer, then restart the controller to load the pairing token and HTTPS settings.
+
+```sh
+deploy/install.sh
+launchctl kickstart -k "gui/$(id -u)/com.streamremote.controller"
+```
+
+Try **“Launch Calculator”** once paired. For screen-based tasks, enable Screen Recording and Accessibility for `streamremote-helper` when prompted. The helper can see and interact with the desktop.
+
+</details>
+
+### Android app
+
+Build from the same repository on a computer with JDK 21 and Android SDK platform 37. Set `JAVA_HOME` and `ANDROID_HOME` to your local installations.
+
+```sh
+cd "$HOME/stream-remote/android"
+./gradlew assembleDebug
+```
+
+Install `app/build/outputs/apk/debug/app-debug.apk` on your phone. For a fresh LAN installation, run `deploy/tls.sh --show` from the repository root on the computer you want to control.
+
+1. In **Hosts**, add a computer with a name, its HTTPS address and the pairing token.
+2. Compare the certificate fingerprint on the phone with the one printed on the computer. If they match, tap **Trust & pair**.
+3. Tap **Listen** and allow microphone access. With one computer paired, a fresh launch starts listening. With several, tap the computer you want.
+4. Use **Pin Listen shortcut** to reach the microphone from your home screen.
+
+<details>
+<summary>Pairing screenshots and troubleshooting</summary>
+
+<p align="center">
+  <img src="docs/screenshots/tofu.png" width="30%" alt="Confirm the computer's certificate fingerprint before pairing">
+  <img src="docs/screenshots/command-result.png" width="30%" alt="The remote reports that Firefox is disconnected">
+</p>
+
+- **Lost token** — Run `deploy/pairing.sh --rotate` on the host, restart the controller, and update any paired phones.
+- **Firefox disconnected** — Start the controller first, then the managed Firefox profile on the same display. Check that the extension loaded.
+- **Remote offline for one phrase** — Try a known command. In 0.8.0, an unknown title can look like a connection failure.
+- **Using Tailscale** — Follow the installer’s instructions for your controller’s HTTP or HTTPS configuration. Pair using the resulting HTTPS address.
+
+</details>
+
+## Optional local AI
+
+Run [Ollama](https://ollama.com/) on the computer you control and download the [default vision model](https://ollama.com/ahmadwaqar/holo-3.1:4b).
+
+```sh
+ollama pull ahmadwaqar/holo-3.1:4b
+```
+
+For a request like “Click the first video,” the agent sends a screenshot and your request to the configured model. It can click, type, scroll and press keys. It stops after at most ten steps. The model can choose the wrong target or misread the result, so try it on a screen you can watch.
+
+## Privacy and control
+
+- **Speech** — Turn on **On-device speech** in Android to require local recognition. Otherwise the system recognizer may use the network. The app sends recognized text to the paired computer.
+- **Tasks** — Unmatched speech can reach the task agent automatically. Opening the app temporarily enables tasks on the active host. Selecting another host for a voice command can enable that host too. Built-in actions, including the optional Devin CLI integration on macOS, can run without Ollama.
+- **Data** — The host logs recognized phrases by default. `STREAM_REMOTE_LOG_UTTERANCES=0` turns off the SQLite phrase log. The agents can still write separate task logs. Web searches and other online actions contact their respective services.
+- **Access** — Use trusted computers and protect the pairing token. The app supports an optional PIN and biometric unlock. Fresh LAN installs serve HTTPS on all interfaces.
+
+<details>
+<summary><strong>How it works</strong> · Architecture and host settings</summary>
 
 ```mermaid
 flowchart TD
-    Phone["📱 Android app<br/>voice + buttons + host list"]
-    Controller["controller/<br/>FastAPI — auth, dedup, SQLite ledger<br/>/v1/commands · /v1/task · /v1/task/progress"]
-    Native["native-host/<br/>stdlib relay: native messaging ↔ JSON lines"]
-    Firefox["firefox/ extension<br/>owns one managed tab; verified page adapter"]
-    Display["🖥️ managed tab<br/>on the streaming display"]
-    Agent["agent/<br/>intents.py grammar → recipes →<br/>local-VLM click loop (bounded, verified)"]
-
-    Phone -- "HTTPS + bearer token<br/>(LAN pinned cert or Tailscale)" --> Controller
-    Controller -- "unix socket" --> Native
-    Native --> Firefox --> Display
-    Controller -. "phrase has no known op" .-> Agent
-    Agent -. "marionette (Linux) /<br/>signed helper (macOS)" .-> Firefox
+    Phone["Android phone"] -->|HTTPS| Controller["Host controller"]
+    Controller -->|Media command| Bridge["Native messaging bridge"]
+    Bridge --> Extension["Firefox extension"]
+    Extension --> Player["Disney+ player"]
+    Controller -->|Voice task| Agent["Host agent"]
+    Agent -->|Linux| Browser["Firefox via Marionette"]
+    Agent -->|macOS| Desktop["Desktop apps and helper"]
+    Agent -.->|Optional| Model["Ollama"]
 ```
 
-Deterministic ops (`pause`, `resume`, `watch <title>`, `details`) are
-verified against the page — the adapter reports `unsupported` rather
-than guessing. The VLM loop on Linux can only touch the managed browser
-window (marionette-scoped); on macOS it goes through a signed
-`streamremote-helper` broker so only that binary needs OS privacy
-grants.
+The [Android app](android/) sends commands to a [FastAPI controller](controller/). Media requests carry IDs so the controller can match replies and look up a previous result. The [native host](native-host/) connects the controller to the [Firefox extension](firefox/). The [agents](agent/) share a phrase parser and use different controls on each OS.
 
-### Repo layout
+Host configuration lives in `deploy/controller.env` on Linux and `deploy/macos/controller.env` on macOS. Restart the controller after edits.
 
-- `contracts/` — command/result JSON schemas + show catalog (lives on
-  the host; the phone only sends title ids)
-- `controller/` — FastAPI app; unix-socket bridge; SQLite ledger;
-  session-marker + peer-UID + enrollment checks
-- `native-host/` — stdlib-only relay + native messaging manifest
-- `firefox/` — MV2 extension: connectNative lifecycle, managed-tab
-  ownership, page adapter
-- `agent/` — `intents.py` shared utterance→intent grammar;
-  `agent.py` (Linux marionette executors), `macos_agent.py` (desktop:
-  `open`/apps/`devin` CLI + helper-brokered VLM tier)
-- `android/` — the app: pairing (TOFU cert pinning), buttons, Listen,
-  per-host management, optional PIN + fingerprint gate
-- `deploy/` — `install.sh` OS dispatcher, `pairing.sh`, `tls.sh`,
-  platform installers, service templates (`*.service` + `*.user.service`)
+| Setting | Purpose |
+| --- | --- |
+| `STREAM_REMOTE_PERSONALITY` | Advertise Linux media controls with `bridge` or browser tasks only with `agent` |
+| `STREAM_REMOTE_EXPECTED_DISPLAY` | Require the native helper to report the intended X display |
+| `STREAM_REMOTE_OLLAMA` | Model endpoint, defaulting to `http://127.0.0.1:11434` |
+| `STREAM_REMOTE_MODEL` | Model name used by the agent |
+| `STREAM_REMOTE_UTTERANCE_RETENTION_S` | Age threshold for phrase cleanup at controller startup, seven days by default |
+| `STREAM_REMOTE_REQUIRE_TS_LOGIN=1` | Require the Tailscale login header behind Tailscale Serve |
 
-### Security posture
+</details>
 
-- Controller binds loopback by default (LAN mode binds the interface
-  with its own TLS); every endpoint requires a bearer token — only its
-  sha256 lives on the host.
-- Extension sees only catalog-resolved URLs; the phone never sends
-  URLs, selectors, or code.
-- One in-flight browser action; replay-safe request ids; 10s freshness
-  window; no queuing.
-- Agent hands are scoped: marionette to the managed window on Linux,
-  the signed helper on macOS. Verification runs after every action.
-- `deploy/controller.env`, the request ledger, `.venv/`, and `dist/`
-  are gitignored. No secrets in the tree.
-- The app's PIN is a casual-access gate (salted sha256); real secrets —
-  host tokens — are AES/GCM-encrypted under AndroidKeyStore.
-- Browser replies are bound to the request that asked for them — a late
-  or foreign reply can't land as someone else's result.
-- While the app is open it arms only the selected host's task tier;
-  other paired machines stay disarmed. A task to an unarmed host is
-  refused — arming is the deliberate act.
+## Help improve voice commands
 
-### Host knobs (`deploy/controller.env`)
+Did Stream Remote misunderstand you? [Open an issue](https://github.com/thewhoareyou/stream-remote/issues/new) with the phrase, your host OS, the app version, and what you expected to happen. Leave out tokens and private screen content.
 
-- `STREAM_REMOTE_PERSONALITY` — `bridge` (managed-browser ops) or
-  `agent` (task agent only); decides what `/v1/state` advertises so the
-  app hides buttons a host can't honor.
-- `STREAM_REMOTE_LOG_UTTERANCES=0` — opt out of storing heard phrases
-  (the phrase-evolution loop loses data but transcripts aren't kept).
-- `STREAM_REMOTE_UTTERANCE_RETENTION_S` — how long logged utterances
-  are kept in seconds (default 7 days); the request ledger itself
-  prunes after 24h.
-- `STREAM_REMOTE_EXPECTED_DISPLAY` — require the browser's session to
-  be on this X display (e.g. `:99`), so a browser on the wrong session
-  can't claim the bridge.
-- `STREAM_REMOTE_REQUIRE_TS_LOGIN=1` — additionally require the
-  `Tailscale-User-Login` header `tailscale serve` injects (default off
-  so plain-LAN/TLS pairing works).
-- On the phone, "On-device speech" refuses the networked recognizer —
-  voice never leaves the device when the on-device engine is missing.
-
-## License
-
-MIT — see [LICENSE](LICENSE).
+[MIT license](LICENSE)

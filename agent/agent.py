@@ -178,9 +178,9 @@ class Marionette:
             import io as _io
             from PIL import Image
             im = Image.open(_io.BytesIO(base64.b64decode(shot)))
-            if im.width > 960:
+            if im.width > 640:
                 im = im.resize(
-                    (960, round(im.height * 960 / im.width)),
+                    (640, round(im.height * 640 / im.width)),
                     Image.LANCZOS)
             buf = _io.BytesIO()
             im.convert("RGB").save(buf, format="JPEG", quality=85)
@@ -250,7 +250,7 @@ def ollama_chat(messages, model=MODEL):
            if scheme == "https" else {}))
     body = json.dumps({
         "model": model, "stream": False, "format": "json",
-        "options": {"temperature": 0},
+        "options": {"temperature": 0, "num_ctx": 4096},
         "messages": messages}).encode()
     # skip_host: Ollama 403s/404s on non-localhost Host headers, and
     # conn.request() would otherwise also auto-add the tailnet host.

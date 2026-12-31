@@ -6,8 +6,9 @@ Env:
   STREAM_REMOTE_TOKEN_HASH  sha256 of the paired phone bearer token
   STREAM_REMOTE_LEDGER    sqlite path (default ./requests.db)
   STREAM_REMOTE_CATALOG   catalog.json path (default ../contracts/catalog.json)
-Auth: Tailscale-User-Login header must be non-empty (asserted by Serve in
-front) AND Authorization: Bearer <token> whose sha256 matches.
+Auth: Authorization: Bearer <token> whose sha256 matches. When present
+(injected by tailscale serve), Tailscale-User-Login is logged as the
+identity; STREAM_REMOTE_REQUIRE_TS_LOGIN=1 makes it mandatory again.
 """
 import asyncio
 import hashlib
@@ -62,14 +63,22 @@ def _err(status_code, status, code, message):
         "status": status, "code": code, "message": message})
 
 
+# tailscale serve injects Tailscale-User-Login; LAN/TLS mode has no proxy
+# so the bearer token alone is the identity. Set REQUIRE_TS_LOGIN=1 to
+# hard-require the header behind a tailnet front.
+REQUIRE_TS_LOGIN = os.environ.get("STREAM_REMOTE_REQUIRE_TS_LOGIN", "0") == "1"
+
+
 async def auth(req: Request):
     login = req.headers.get("tailscale-user-login", "")
     bearer = req.headers.get("authorization", "")
     token = bearer.removeprefix("Bearer ").strip()
     digest = hashlib.sha256(token.encode()).hexdigest() if token else ""
-    if not login or not digest or digest != TOKEN_HASH:
+    if not digest or digest != TOKEN_HASH:
         return None
-    return login
+    if REQUIRE_TS_LOGIN and not login:
+        return None
+    return login or "lan"
 
 
 @app.middleware("http")

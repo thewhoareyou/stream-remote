@@ -92,26 +92,20 @@ needs an `https://` base URL per host.
 
 ## Under the hood
 
-```
-Phone (press-to-record voice / buttons)
-   │  HTTPS (LAN w/ pinned cert, or Tailscale Serve) + bearer token
-   ▼
-controller/        FastAPI on the host — auth, dedup, SQLite ledger,
-   │               /v1/commands · /v1/task · /v1/task/progress
-   │  unix socket
-   ▼
-native-host/       stdlib relay: Firefox native messaging ↔ newline JSON
-   │
-   ▼
-firefox/           MV2 extension — owns one managed tab; page adapter
-   │               (content script) acts only on verified elements
-   ▼
-managed tab on the streaming display
+```mermaid
+flowchart TD
+    Phone["📱 Android app<br/>voice + buttons + host list"]
+    Controller["controller/<br/>FastAPI — auth, dedup, SQLite ledger<br/>/v1/commands · /v1/task · /v1/task/progress"]
+    Native["native-host/<br/>stdlib relay: native messaging ↔ JSON lines"]
+    Firefox["firefox/ extension<br/>owns one managed tab; verified page adapter"]
+    Display["🖥️ managed tab<br/>on the streaming display"]
+    Agent["agent/<br/>intents.py grammar → recipes →<br/>local-VLM click loop (bounded, verified)"]
 
-missed phrase ──▶ agent/  shared intent grammar (agent/intents.py):
-                  recipes first ("open X", "play X on youtube"),
-                  else screenshot → local VLM → trusted click →
-                  verify → repeat (bounded steps + time)
+    Phone -- "HTTPS + bearer token<br/>(LAN pinned cert or Tailscale)" --> Controller
+    Controller -- "unix socket" --> Native
+    Native --> Firefox --> Display
+    Controller -. "phrase has no known op" .-> Agent
+    Agent -. "marionette (Linux) /<br/>signed helper (macOS)" .-> Firefox
 ```
 
 Deterministic ops (`pause`, `resume`, `watch <title>`, `details`) are

@@ -61,7 +61,12 @@ def _transcript(rec):
         pass
 
 
+_SPEND = {}
+
+
 def _finish(r):
+    if _SPEND:
+        r["timing_ms"] = {k: round(v * 1000) for k, v in _SPEND.items()}
     _transcript({"done": True, "result": r,
                  "elapsed": round(time.time() - (_TASK or 0), 1)})
     _progress(str(r.get("message") or ""))
@@ -350,15 +355,20 @@ def vlm_task(m, goal):
     _progress(f"asking the agent: {goal[:60]}")
     history = []
     start = time.time()
+    spend = _SPEND
+    spend.update({"shot": 0.0, "model": 0.0, "act": 0.0, "verify": 0.0})
     for step in range(MAX_STEPS):
         if time.time() - start > STEP_TIMEOUT:
             return _finish({"status": "unknown", "code": "timeout",
                             "message": "Ran out of time mid-task."})
+        t0 = time.time()
         try:
             shot = m.shot_b64()
         except Exception as e:
             return _finish({"status": "unknown", "code": "shot_failed",
                             "message": f"Screenshot failed: {e}"})
+        t_shot = time.time()
+        spend["shot"] += t_shot - t0
         msg = [{"role": "system", "content": SYS},
                {"role": "user",
                 "content": (f"Goal: {goal}\n"
@@ -371,6 +381,8 @@ def vlm_task(m, goal):
         except Exception as e:
             return _finish({"status": "unknown", "code": "model_failed",
                             "message": f"Pointer model failed: {e}"})
+        t_model = time.time()
+        spend["model"] += t_model - t_shot
         try:
             act = json.loads(raw.strip().removeprefix("```json")
                              .removesuffix("```").strip())
@@ -383,7 +395,9 @@ def vlm_task(m, goal):
         _progress(f"step {step + 1}: {action}"
                   + (f" — {why}" if why else ""))
         _transcript({"goal": goal, "step": step + 1, "action": act,
-                     "err": None, "t": round(time.time() - start, 1)})
+                     "err": None, "t": round(time.time() - start, 1),
+                     "ms": {"shot": round((t_shot - t0) * 1000),
+                            "model": round((t_model - t_shot) * 1000)}})
         try:
             if action == "click":
                 m.click_norm(int(act.get("x", 500)),
@@ -412,11 +426,14 @@ def vlm_task(m, goal):
                 history[-1] = f"unknown:{action}"
         except Exception as e:
             history[-1] = f"{action}:ERR {e}"
+        finally:
+            spend["act"] += time.time() - t_model
         # Verify only after consequential actions (click/key) —
         # type/scroll/navigate rarely complete a goal and each check
         # costs a model call.
         if action in ("click", "key"):
             time.sleep(1.0)
+            tv = time.time()
             try:
                 shot2 = m.shot_b64()
                 v = ollama_chat([
@@ -424,9 +441,12 @@ def vlm_task(m, goal):
                     {"role": "user",
                      "content": f"Goal: {goal}\nJust did: {json.dumps(act)}",
                      "images": [shot2]}])
+                spend["verify"] += time.time() - tv
                 vv = json.loads(v.strip().removeprefix("```json")
                                 .removesuffix("```").strip())
-                _transcript({"step": step + 1, "verify": vv})
+                _transcript({"step": step + 1, "verify": vv,
+                             "ms": {"verify": round(
+                                 (time.time() - tv) * 1000)}})
                 if vv.get("done"):
                     return _finish({"status": "ok", "code": "task_done",
                                     "message": str(vv.get("message")

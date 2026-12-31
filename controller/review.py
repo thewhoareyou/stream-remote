@@ -290,7 +290,9 @@ def group_interactions(rows: list[dict], phrase_key: dict = None) -> list[dict]:
             "interaction_ids": [r["interaction_id"] for r in ep],
             "by_id": {r["interaction_id"]: {
                 "route": r.get("route"), "op": r.get("op"),
-                "status": r.get("status")} for r in ep},
+                "status": r.get("status"),
+                "feedback": r.get("feedback"),
+                "created": r.get("created")} for r in ep},
             "attempts": sum(r.get("attempts") or 0 for r in ep),
             "statuses": [f"{r.get('status')}:{r.get('code') or ''}"
                          for r in ep],
@@ -365,26 +367,6 @@ def render_report(episodes: list[dict], model_out: str | None) -> str:
                      "night skipped.")
         return "\n".join(lines)
     valid_ids = {iid for e in episodes for iid in e["interaction_ids"]}
-    # Independent evidence for a routine = the cited interaction
-    # itself succeeded, in a distinct episode that was never
-    # user-corrected and doesn't mix goals (pause + volume-up can't
-    # justify an ad-skipping routine; a retry's later success can't
-    # redeem a cited failure).
-    ep_of, good_eps, good_ids = {}, set(), set()
-    for idx, e in enumerate(episodes):
-        ops = {o for o in (e.get("ops") or []) if o}
-        clean = (not e.get("user_corrections")) and len(ops) <= 1
-        if clean and any(str(s).startswith("ok")
-                         for s in e.get("statuses") or []):
-            good_eps.add(idx)
-        for iid, st in zip(e["interaction_ids"],
-                           e.get("statuses") or []):
-            ep_of[iid] = idx
-            if clean and str(st).startswith("ok"):
-                good_ids.add(iid)
-    lines.append(f"Episodes reviewed: {len(episodes)} "
-                 f"({sum(e['episode_size'] for e in episodes)} interactions)")
-    lines.append("")
     by_id = {iid: det for e in episodes
              for iid, det in (e.get("by_id") or {}).items()}
 
@@ -394,6 +376,23 @@ def render_report(episodes: list[dict], model_out: str | None) -> str:
             return route.split(":")[-1].strip().lower()
         return ((by_id.get(iid) or {}).get("op") or "").strip().lower()
 
+    # Sessions are formed from TIMESTAMPS, not goal grouping — "skip
+    # the ad" and "skip this ad" four seconds apart once counted as
+    # two independent successes. A 10-minute gap starts a new session;
+    # a user-corrected row dirties its whole session.
+    sess_of, sess_dirty = {}, set()
+    si, last = -1, -1e18
+    for ts, iid in sorted((d.get("created") or 0.0, iid)
+                          for iid, d in by_id.items()):
+        if ts - last > 600:
+            si += 1
+        last = ts
+        sess_of[iid] = si
+        if by_id[iid].get("feedback") == "wrong":
+            sess_dirty.add(si)
+    lines.append(f"Episodes reviewed: {len(episodes)} "
+                 f"({sum(e['episode_size'] for e in episodes)} interactions)")
+    lines.append("")
     if model_out:
         try:
             cleaned = re.sub(r"<think>.*?</think>", "",
@@ -411,23 +410,26 @@ def render_report(episodes: list[dict], model_out: str | None) -> str:
                     break
                 kept, verified = _verify_evidence(r, valid_ids)
                 # A routine is a standing recipe — it needs the SAME
-                # action it proposes (its `target`) shown succeeding in
-                # two DISTINCT corrected-free sessions. Any pause +
-                # volume-up pair could once 'prove' an ad-skip routine.
+                # action it proposes shown succeeding in two DISTINCT
+                # correction-free sessions. Multi-action sequences are
+                # held back until sessions track ordered action runs:
+                # a target of [skip_ad, skip_ad] once passed on a
+                # single skip per session.
                 if r.get("kind") == "routine":
                     t = r.get("target")
-                    targets = {str(x).strip().lower() for x in
-                               (t if isinstance(t, list) else [t]) if x}
+                    targets = [str(x).strip().lower() for x in
+                               (t if isinstance(t, list) else [t])
+                               if x]
                     sessions = set()
-                    for iid in verified:
-                        if (iid not in good_ids
-                                or ep_of.get(iid) not in good_eps):
-                            continue
-                        ep_actions = {_action_of(j) for j in
-                                      episodes[ep_of[iid]]
-                                      ["interaction_ids"]}
-                        if targets and targets <= ep_actions:
-                            sessions.add(ep_of[iid])
+                    if len(targets) == 1:
+                        for iid in verified:
+                            s = sess_of.get(iid)
+                            det = by_id.get(iid) or {}
+                            if (s is None or s in sess_dirty
+                                    or det.get("status") != "ok"
+                                    or _action_of(iid) != targets[0]):
+                                continue
+                            sessions.add(s)
                     if not targets or len(sessions) < 2:
                         demoted.append(
                             r.get("summary") or "(routine rec)")

@@ -60,15 +60,33 @@ class TestIntentOrdering(unittest.TestCase):
     def test_open_and_go_to(self):
         self.assertEqual(intents.parse("open spotify")["kind"], "open")
         self.assertEqual(intents.parse("go to gmail")["kind"], "go_to")
-        # the site-tail word is a descriptor, not part of the name —
-        # 'the quest diagnostics site' must slug to questdiagnostics.com
+        # slug-guessing is gone — only explicit URLs and known aliases
+        # navigate; 'quest diagnostics' honestly misses to a lookup
         r = intents.parse("open the quest diagnostics site")
         self.assertEqual(r["kind"], "open")
-        self.assertEqual(intents.site_url(r["thing"]),
-                         "https://questdiagnostics.com/")
+        self.assertIsNone(intents.site_url(r["thing"]))
         r = intents.parse("go to the disney plus site")
         self.assertEqual(intents.site_url(r["thing"]),
                          "https://www.disneyplus.com/")
+        # an explicit URL still navigates directly
+        self.assertEqual(intents.site_url("example.com"),
+                         "https://example.com/")
+
+    def test_media_play_parses_both_word_orders(self):
+        # 'open bluey on disney plus' is a title+service request — the
+        # title once slugged into a fabricated domain
+        r = intents.parse("open bluey on disney plus")
+        self.assertEqual(r["kind"], "media_play")
+        self.assertEqual(r["q"], "bluey")
+        self.assertEqual(r["service"], "disney plus")
+        r = intents.parse("watch stranger things on netflix")
+        self.assertEqual(r["kind"], "media_play")
+        self.assertEqual(r["q"], "stranger things")
+        self.assertEqual(r["service"], "netflix")
+        r = intents.parse("open netflix and play stranger things")
+        self.assertEqual(r["kind"], "media_play")
+        self.assertEqual(r["q"], "stranger things")
+        self.assertEqual(r["service"], "netflix")
 
     def test_open_up_does_not_swallow_destination(self):
         # "open up" is a phrasal verb — the destination must not keep

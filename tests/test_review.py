@@ -226,7 +226,9 @@ class TestReport(unittest.TestCase):
 
     @staticmethod
     def _ep(iids, route="task:x", ops=None, corrections=0,
-            statuses=None, first=1.0):
+            statuses=None, first=1.0, span=1.0):
+        """Synthetic episode; `first`+`span` place the rows in time so
+        session-building (>600s gap = new session) can be exercised."""
         statuses = statuses or ["ok:x"] * len(iids)
         ops = (ops or []) + [None] * (len(iids) - len(ops or []))
         return {"episode_size": len(iids), "route": route,
@@ -235,13 +237,17 @@ class TestReport(unittest.TestCase):
                 "statuses": statuses, "user_corrections": corrections,
                 "ops": [o for o in ops if o],
                 "by_id": {i: {"route": route, "op": ops[k],
-                              "status": statuses[k].split(":")[0]}
+                              "status": statuses[k].split(":")[0],
+                              "feedback": ("wrong" if corrections
+                                           else None),
+                              "created": first + k * span}
                           for k, i in enumerate(iids)},
                 "first": first}
 
     def test_routine_needs_two_sessions(self):
         i1, i2 = "a" * 36, "b" * 36
-        eps = [self._ep([i1]), self._ep([i2], first=2.0)]
+        # >10 minutes apart = independent sessions
+        eps = [self._ep([i1]), self._ep([i2], first=700.0)]
         one = ('{"recommendations":[{"kind":"routine","summary":"s1",'
                '"target":"x","evidence":["' + i1 + '"],'
                '"proposed_change":"p","never":"n","disproof_test":"t"}]}')
@@ -255,6 +261,37 @@ class TestReport(unittest.TestCase):
         report = review.render_report(eps, two)
         self.assertIn("[routine] s2", report)
 
+    def test_routine_paraphrase_burst_is_one_session(self):
+        # The fourth review's gap: "skip the ad" and "skip this ad"
+        # four seconds apart must NOT count as two successes — they
+        # group differently but share one time-formed session.
+        i1, i2 = "a" * 36, "b" * 36
+        eps = [self._ep([i1], route="cmd:skip_ad", ops=["skip_ad"]),
+               self._ep([i2], route="cmd:skip_ad", ops=["skip_ad"],
+                        first=5.0)]
+        out = ('{"recommendations":[{"kind":"routine","summary":"s",'
+               '"target":"skip_ad","evidence":["' + i1 + '","' + i2 +
+               '"],"proposed_change":"p","never":"n",'
+               '"disproof_test":"t"}]}')
+        self.assertIn("Held back", review.render_report(eps, out))
+        # same evidence 20 minutes later = a second session -> passes
+        eps[1]["by_id"][i2]["created"] = 1300.0
+        self.assertIn("[routine] s", review.render_report(eps, out))
+
+    def test_routine_sequence_targets_held_back(self):
+        # Repetitions/order aren't tracked yet — a 'skip twice'
+        # routine on single-skip sessions and a pause+volume pair
+        # both fail the single-action restriction.
+        i1, i2 = "a" * 36, "b" * 36
+        eps = [self._ep([i1], route="cmd:skip_ad", ops=["skip_ad"]),
+               self._ep([i2], route="cmd:skip_ad", ops=["skip_ad"],
+                        first=700.0)]
+        out = ('{"recommendations":[{"kind":"routine","summary":"s",'
+               '"target":["skip_ad","skip_ad"],"evidence":["' + i1 +
+               '","' + i2 + '"],"proposed_change":"p","never":"n",'
+               '"disproof_test":"t"}]}')
+        self.assertIn("Held back", review.render_report(eps, out))
+
     def test_routine_target_must_match_cited_actions(self):
         # The third review's case: pause + volume-up successes five
         # seconds apart supported an ad-skip routine. The cited
@@ -262,7 +299,7 @@ class TestReport(unittest.TestCase):
         i1, i2 = "a" * 36, "b" * 36
         eps = [self._ep([i1], route="cmd:pause", ops=["pause"]),
                self._ep([i2], route="cmd:volume_step",
-                        ops=["volume_step"], first=2.0)]
+                        ops=["volume_step"], first=700.0)]
         out = ('{"recommendations":[{"kind":"routine","summary":"s",'
                '"target":"skip_ad","evidence":["' + i1 + '","' + i2 +
                '"],"proposed_change":"p","never":"n",'
@@ -277,7 +314,7 @@ class TestReport(unittest.TestCase):
         # matching target + two sessions passes
         eps = [self._ep([i1], route="cmd:skip_ad", ops=["skip_ad"]),
                self._ep([i2], route="cmd:skip_ad", ops=["skip_ad"],
-                        first=2.0)]
+                        first=700.0)]
         out = ('{"recommendations":[{"kind":"routine","summary":"s",'
                '"target":"skip_ad","evidence":["' + i1 + '","' + i2 +
                '"],"proposed_change":"p","never":"n",'
@@ -308,7 +345,7 @@ class TestReport(unittest.TestCase):
         report = review.render_report(eps, dup)
         self.assertIn("Held back", report)
         # two distinct successful sessions pass
-        eps.append(self._ep(["c" * 36], first=2.0))
+        eps.append(self._ep(["c" * 36], first=700.0))
         ok = ('{"recommendations":[{"kind":"routine","summary":"s",'
               '"target":"x","evidence":["' + i1 + '","' + "c" * 36 + '"],'
               '"proposed_change":"p","never":"n",'
@@ -320,14 +357,9 @@ class TestReport(unittest.TestCase):
         # a retry's later success can't redeem a cited failure —
         # the cited interaction itself must have status ok
         i_bad, i_ok = "a" * 36, "b" * 36
-        eps = [{"episode_size": 2, "route": "task", "op": None,
-                "phrase": "x", "interaction_ids": [i_bad, i_ok],
-                "attempts": 2, "statuses": ["unknown:stuck", "ok:x"],
-                "user_corrections": 0, "first": 1.0},
-               {"episode_size": 1, "route": "task", "op": None,
-                "phrase": "x", "interaction_ids": ["c" * 36],
-                "attempts": 1, "statuses": ["ok:x"],
-                "user_corrections": 0, "first": 2.0}]
+        eps = [self._ep([i_bad, i_ok],
+                       statuses=["unknown:stuck", "ok:x"]),
+               self._ep(["c" * 36], first=700.0)]
         out = ('{"recommendations":[{"kind":"routine","summary":"s",'
                '"target":"x","evidence":["' + i_bad + '","' + "c" * 36 +
                '"],"proposed_change":"p","never":"n",'
@@ -337,24 +369,27 @@ class TestReport(unittest.TestCase):
 
     def test_routine_mixed_goal_episode_excluded(self):
         # pause + volume-up in one episode can't justify a skip_ad
-        # routine — mixed ops mark the episode conflicting
+        # routine — the cited rows' own actions are what count
         i1, i2, i3 = "a" * 36, "b" * 36, "c" * 36
         eps = [{"episode_size": 2, "route": "cmd", "op": None,
                 "phrase": "x", "interaction_ids": [i1, i2],
                 "attempts": 2, "statuses": ["ok:x", "ok:x"],
                 "user_corrections": 0, "ops": ["pause", "volume_step"],
                 "by_id": {i1: {"route": "cmd:pause", "op": "pause",
-                               "status": "ok"},
+                               "status": "ok", "feedback": None,
+                               "created": 1.0},
                           i2: {"route": "cmd:volume_step",
-                               "op": "volume_step", "status": "ok"}},
+                               "op": "volume_step", "status": "ok",
+                               "feedback": None, "created": 2.0}},
                 "first": 1.0},
                {"episode_size": 1, "route": "task", "op": None,
                 "phrase": "x", "interaction_ids": [i3],
                 "attempts": 1, "statuses": ["ok:x"],
                 "user_corrections": 0, "ops": ["skip_ad"],
                 "by_id": {i3: {"route": "cmd:skip_ad", "op": "skip_ad",
-                               "status": "ok"}},
-                "first": 2.0}]
+                               "status": "ok", "feedback": None,
+                               "created": 700.0}},
+                "first": 700.0}]
         out = ('{"recommendations":[{"kind":"routine","summary":"s",'
                '"target":"skip_ad","evidence":["' + i1 + '","' + i3 +
                '"],"proposed_change":"p","never":"n",'

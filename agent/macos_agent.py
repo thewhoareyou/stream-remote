@@ -483,6 +483,15 @@ def main():
                     status="unsupported")
     elif kind == "devin":
         r = devin_task(intent["text"])
+    elif kind == "media_play":
+        svc = intent["service"]
+        url = intents.SITES[svc]
+        _progress(f"opening {svc}")
+        subprocess.run(["open", url], timeout=15)
+        time.sleep(2)
+        r = vlm_task(f"On {svc}, find and play {intent['q']!r} — "
+                     "it must be actually playing, not just open "
+                     "or paused.")
     elif kind == "youtube_play":
         # Jump straight to the results page; the VLM only has to click
         # the first result (1-2 model calls instead of ~8 for

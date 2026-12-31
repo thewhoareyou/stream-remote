@@ -77,25 +77,40 @@ def negated(phrase: str) -> bool:
     return bool(_NEGATED.search(phrase))
 
 
-def _pairs(phrase: str) -> list:
-    """(normalized, raw) word pairs — alignment runs on the normalized
-    form, arg extraction returns the raw surface text so punctuation in
-    titles survives ("c++" stays "c++" when it becomes the new query)."""
-    out = []
-    for w in phrase.split():
-        n = re.sub(r"[^\w]", "", w.lower())
-        if n and n != "_":
-            out.append((n, w))
-    return out
+# Streaming-service names — the same vocabulary the shared grammar
+# uses; needed to rebuild a media_play recipe's service from a stored
+# phrase (the ledger can't import agent code).
+_MEDIA_SVC = re.compile(
+    r"\b(netflix|disney\+|disney\s*plus|disneyplus|hulu|twitch|"
+    r"spotify)\b", re.I)
 
 
-def _edge_strip(pairs: list) -> list:
-    pairs = list(pairs)
-    while pairs and pairs[0][0] in _LEAD_FILLER:
-        pairs.pop(0)
-    while pairs and pairs[-1][0] in _TAIL_FILLER:
-        pairs.pop()
-    return pairs
+def _media_svc(text: str):
+    m = _MEDIA_SVC.search(text)
+    if not m:
+        return None
+    s = re.sub(r"\s+", " ", m.group(1).lower())
+    return "disney plus" if s.startswith("disney") else s
+
+
+def _scan(phrase: str):
+    """Split the phrase into raw words plus (norm, word_index) tokens.
+    Punctuation-only words carry no token but keep their slot — an arg
+    extracted by word index preserves the raw span, so 'Simon &
+    Garfunkel' survives with its ampersand."""
+    words = phrase.split()
+    toks = [(re.sub(r"[^\w]", "", w.lower()), i)
+            for i, w in enumerate(words)]
+    return words, [(n, i) for n, i in toks if n and n != "_"]
+
+
+def _edge_strip(toks: list) -> list:
+    toks = list(toks)
+    while toks and toks[0][0] in _LEAD_FILLER:
+        toks.pop(0)
+    while toks and toks[-1][0] in _TAIL_FILLER:
+        toks.pop()
+    return toks
 
 
 def _slot(tokens: list, arg: list) -> list:
@@ -241,13 +256,18 @@ class Ledger:
         """
         if negated(phrase):
             return None
-        new_pairs = _pairs(phrase)
-        if not new_pairs:
+        # A redacted phrase has no argument to trust — '[url]' makes
+        # every URL-bearing request identical. Stored rows carrying the
+        # same markers are skipped below.
+        if "[" in phrase:
+            return None
+        new_words, new_toks = _scan(phrase)
+        if not new_toks:
             return None
         # Verbatim = whitespace and case only — a repeat replays the
         # stored op. Punctuation stays significant: 'c++' != 'c#'.
         new_verbatim = " ".join(phrase.lower().split())
-        new_core = _edge_strip(new_pairs)
+        new_core = _edge_strip(new_toks)
         new_core_norm = [n for n, _ in new_core]
         with self._lock:
             rows = self._conn.execute(
@@ -257,14 +277,20 @@ class Ledger:
                 " ORDER BY created DESC LIMIT ?", (limit,)).fetchall()
         for iid, phr, route, op in rows:
             parts = route.split(":")
-            if len(parts) != 3 or not op:
+            if len(parts) != 3 or not op or "[" in phr:
                 continue
-            param = "q" if parts[2] in ("youtube_play", "search") \
-                else "thing"
+            param = "q" if parts[2] in ("youtube_play", "search",
+                                        "media_play") else "thing"
             if " ".join(phr.lower().split()) == new_verbatim:
-                return {"kind": parts[2], param: op, "src": iid}
-            st = [n for n, _ in _edge_strip(_pairs(phr))]
-            onorm = [n for n, _ in _pairs(op)]
+                hit = {"kind": parts[2], param: op, "src": iid}
+                if parts[2] == "media_play":
+                    svc = _media_svc(phr)
+                    if not svc:
+                        continue
+                    hit["service"] = svc
+                return hit
+            st = [n for n, _ in _edge_strip(_scan(phr)[1])]
+            onorm = [n for n, _ in _scan(op)[1]]
             slots = _slot(st, onorm)
             if len(slots) != 1:
                 continue
@@ -276,10 +302,18 @@ class Ledger:
             if (mid < 1 or new_core_norm[:len(pre)] != pre
                     or (suf and new_core_norm[-len(suf):] != suf)):
                 continue
-            arg = " ".join(
-                raw for _, raw in
-                new_core[len(pre):len(pre) + mid])
-            return {"kind": parts[2], param: arg, "src": iid}
+            # Raw span by word index — punctuation-only words that
+            # dropped out of the token stream stay in the argument.
+            w0 = new_core[len(pre)][1]
+            w1 = new_core[len(pre) + mid - 1][1]
+            arg = " ".join(new_words[w0:w1 + 1])
+            hit = {"kind": parts[2], param: arg, "src": iid}
+            if parts[2] == "media_play":
+                svc = _media_svc(phr)
+                if not svc:
+                    continue
+                hit["service"] = svc
+            return hit
         return None
 
     def purge_phrases(self):

@@ -10,6 +10,8 @@ not silent VLM wanderings.
 parse(text) -> {"kind": ..., ...} or None (freeform -> VLM tier).
 Kinds:
   youtube_play  {q}       "play X on youtube" / "open youtube and play X"
+  media_play    {q,svc}   "open/play/watch X on netflix|disney plus|..."
+  needs_title   {}        a playback frame with no title — ask for it
   search        {q}       "search for X" / "find X website" / "google X"
   open          {thing}   "open/launch/start X"
   go_to         {thing}   "go to/visit/browse to X"
@@ -40,6 +42,23 @@ _YT_BARE = (
                + _PLAY + r"\b" + _TAIL_OPT, re.I),
     re.compile(_PLAY + r"\s+on\s+youtube\b" + _TAIL_OPT, re.I),
 )
+# Streaming services the grammar recognizes separately from titles —
+# "open Bluey on Disney Plus" is a media request, never a website
+# guess (was: blueyondisneyplus.com). Every name here resolves
+# through SITES — adding one requires a real URL in the table.
+_SERVICE = r"(?:netflix|disney\+|disney\s*plus|disneyplus|hulu|" \
+           r"twitch|spotify)"
+_MEDIA = (
+    # "watch/play/open TITLE on|in SERVICE"
+    re.compile(r"(?:open|launch|start)\s+(?:up\s+)?"
+               r"(?P<t>.+?)\s+(?:on|in)\s+(?P<s>" + _SERVICE + r")\b"
+               + _TAIL_OPT, re.I),
+    re.compile(_PLAY + r"\s+(?P<t>.+?)\s+(?:on|in)\s+(?P<s>"
+               + _SERVICE + r")\b" + _TAIL_OPT, re.I),
+    # "open SERVICE and|to VERB TITLE"
+    re.compile(r"open\s+(?:up\s+)?(?P<s>" + _SERVICE + r")"
+               r"\s+(?:and|to)\s+" + _PLAY + r"\s+(?P<t>.+)$", re.I),
+)
 _SEARCH = (
     re.compile(r"search\s+(?:for\s+)?(.+)$", re.I),
     re.compile(r"find\s+(?:the\s+)?(.+?)\s+(?:website|site)\b"
@@ -52,14 +71,19 @@ _DEVIN = (re.compile(r"\bdevin\b", re.I),
           re.compile(r"\b(?:conversation|session|thread)\b", re.I))
 _SITE_TAIL = re.compile(r"\s+(?:website|site)\s*$", re.I)
 
-# Leading fillers are stripped pre-parse; trailing fillers only drop
-# from a captured arg while a content word survives — a title that IS
-# all filler words ("Thank You", "Please Please Please") stays whole.
+# Leading fillers are stripped pre-parse. Trailing politeness drops
+# from a captured arg as whole TOKENS — "thank you" is one token, and
+# bare "you" never is — so "Someone Like You" keeps its "you" while
+# "jazz please" still cleans. A title made only of politeness words
+# ("Thank You", "Please Please Please") stays whole.
 _LEAD_FILLER = re.compile(
     r"^(?:\s*(?:please|kindly|just|actually|basically|hey|um|uh)\b)+",
     re.I)
-_FILLER_TAIL = {"please", "thanks", "thank", "you", "kindly",
-                "ok", "okay"}
+_TAIL_TOK = re.compile(
+    r"(?:\s+(?:please|thanks|thank\s+you|kindly|ok|okay)\b)+\s*$",
+    re.I)
+_FILLER_WORDS = {"please", "thanks", "thank", "you", "kindly",
+                 "ok", "okay"}
 
 
 def _norm(t):
@@ -68,14 +92,16 @@ def _norm(t):
 
 
 def _arg_clean(q):
-    words = q.strip().rstrip(".").split()
-    last = -1
-    for i, w in enumerate(words):
-        if w.lower().strip(".,!?") not in _FILLER_TAIL:
-            last = i
-    if last >= 0:
-        words = words[:last + 1]
-    return " ".join(words)
+    q = q.strip().rstrip(".")
+    while True:
+        m = _TAIL_TOK.search(q)
+        if not m:
+            return q
+        head = q[:m.start()].strip()
+        if not head or all(w.lower().strip(".,!?") in _FILLER_WORDS
+                           for w in head.split()):
+            return q
+        q = head
 
 
 def _clean(q):
@@ -93,6 +119,13 @@ def parse(text):
     for p in _YT_BARE:
         if p.match(t):
             return {"kind": "needs_title"}
+    for p in _MEDIA:
+        m = p.match(t)
+        if m:
+            svc = service_key(m.group("s"))
+            if svc in SITES:
+                return {"kind": "media_play",
+                        "q": _arg_clean(m.group("t")), "service": svc}
     for p in _SEARCH:
         m = p.match(t)
         if m:
@@ -114,6 +147,9 @@ CLASSIFY_SYS = """Map the request to exactly one intent. Reply ONLY
 with one JSON object, choosing from:
 {"kind":"youtube_play","q":"<video/channel title>"}
   — wants a YouTube video or channel played/searched/opened
+{"kind":"media_play","q":"<title>","service":"<service>"}
+  — wants a title played on a named streaming service
+  (netflix, disney plus, hulu, twitch, spotify)
 {"kind":"search","q":"<query>"}
   — web search / google / look up
 {"kind":"open","thing":"<site or app name>"}
@@ -146,6 +182,13 @@ def valid_intent(d):
                        v.strip())
             if 0 < len(v) <= 80:
                 return {"kind": kind, "thing": v}
+    elif kind == "media_play":
+        q, s = d.get("q"), d.get("service")
+        if (isinstance(q, str) and 0 < len(q) <= 120
+                and isinstance(s, str)):
+            s = service_key(s)
+            if s in SITES:
+                return {"kind": "media_play", "q": q, "service": s}
     return None
 
 
@@ -212,11 +255,18 @@ def google_search_url(q):
             + urllib.parse.quote_plus(q))
 
 
+def service_key(s):
+    """Normalize a spoken service name to its SITES alias key."""
+    s = re.sub(r"\s+", " ", s.lower().strip().rstrip("."))
+    return "disney plus" if s.startswith("disney") else s
+
+
 def site_url(name):
-    """Spoken site name -> a safe navigation URL: the shared alias
-    table, an explicit domain, or the multiword slug guess
-    ("quest diagnostics" -> questdiagnostics.com). None when nothing
-    applies — a bare unknown word must not become a navigation."""
+    """Spoken site name -> a navigation URL: the shared alias table or
+    an explicit domain ONLY. An unmatched name is looked up as a
+    search, never slug-guessed into a domain — 'open Bluey on Disney
+    Plus' and 'open Bluey season two' once became blueyondisneyplus.com
+    and blueyseasontwo.com."""
     site = re.sub(r"^(?:the|a|an)\s+", "",
                   name.lower().strip().rstrip("."))
     if site in SITES:
@@ -224,15 +274,4 @@ def site_url(name):
     if re.fullmatch(r"[\w.-]+\.(com|net|org|io|dev|tv|app|ai|co|me)",
                     site):
         return f"https://{site}/"
-    # A leftover command frame is not a site name — "youtube and play"
-    # once guessed youtubeandplay.com. The guard draws on the same
-    # _PLAY vocabulary as the grammar (plus the verbs' head words, so
-    # "to put on"/"and search" can't slip past). Aliases above are
-    # checked first and cover real names containing these words.
-    if re.search(r"\b(?:" + _PLAY +
-                 r"|put|show|listen|search)\b", site):
-        return None
-    slug = re.sub(r"[^a-z0-9]", "", site)
-    if 4 <= len(slug) <= 30 and " " in site:
-        return f"https://{slug}.com/"
     return None

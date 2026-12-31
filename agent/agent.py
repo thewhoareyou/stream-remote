@@ -328,6 +328,17 @@ def try_intent(m, intent):
                 "message": "Which video should I play on YouTube?"}
     if kind == "youtube_play":
         return recipe_youtube(m, intent["q"])
+    if kind == "media_play":
+        # Title resolved separately from the service — the service is
+        # a known alias, the title goes through the app's own UI.
+        url = intents.SITES[intent["service"]]
+        _progress(f"opening {intent['service']}")
+        m.nav(url)
+        time.sleep(3)
+        return vlm_task(
+            m, f"On {intent['service']}, find and play "
+               f"{intent['q']!r} — it must be actually playing, "
+               "not just open or paused.")
     if kind == "search":
         q = intent["q"]
         _progress(f"opening google results for {q!r}")
@@ -342,7 +353,15 @@ def try_intent(m, intent):
             m.nav(url)
             return {"status": "ok", "code": "opened",
                     "message": f"Opened {url}."}
-        return None
+        # An unmatched name is looked up honestly — never guessed
+        # into a domain.
+        q = intent["thing"]
+        _progress(f"looking up {q!r}")
+        m.nav(intents.google_search_url(q))
+        time.sleep(2)
+        return vlm_task(
+            m, "On the Google results page, click the result link "
+               f"for {q!r} — the user asked to open it (skip ads).")
     if kind == "devin":
         m.nav("https://devin.ai")
         return {"status": "ok", "code": "opened",

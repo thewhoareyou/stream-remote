@@ -147,6 +147,47 @@ class TestLedger(unittest.TestCase):
         hit = self.ledger.match_route("on youtube play thank you")
         self.assertEqual(hit["q"], "thank you")
 
+    def test_match_route_bypasses_redacted_phrases(self):
+        # Round-4: with LOG_UTTERANCES=0 the stored phrase is
+        # 'Take me to [url]' — every URL request collides with it.
+        # Redacted rows and redacted inputs are both opaque to recall.
+        self.ledger.upsert_interaction(
+            "a" * 36, phrase="take me to [url]",
+            route="task:router:go_to", op="https://example.com",
+            status="ok")
+        self.assertIsNone(
+            self.ledger.match_route("take me to https://example.org"))
+        self.assertIsNone(
+            self.ledger.match_route("take me to [url]"))
+
+    def test_match_route_extracts_raw_arg_span(self):
+        # 'Simon & Garfunkel': the '&' drops out of the token stream
+        # but the extracted arg keeps the raw words of THIS utterance.
+        self.ledger.upsert_interaction(
+            "a" * 36, phrase="on youtube play hall and oates",
+            route="task:router:youtube_play", op="hall and oates",
+            status="ok")
+        hit = self.ledger.match_route(
+            "on youtube play simon & garfunkel")
+        self.assertEqual(hit["q"], "simon & garfunkel")
+
+    def test_match_route_media_play_recalls_service(self):
+        self.ledger.upsert_interaction(
+            "a" * 36, phrase="open bluey on disney plus",
+            route="task:router:media_play", op="bluey", status="ok")
+        # verbatim repeat replays title AND rebuilds the service
+        hit = self.ledger.match_route("open bluey on disney plus")
+        self.assertEqual(hit["kind"], "media_play")
+        self.assertEqual(hit["q"], "bluey")
+        self.assertEqual(hit["service"], "disney plus")
+        # same frame, new title — arg comes from this utterance
+        hit = self.ledger.match_route("open arthur on disney plus")
+        self.assertEqual(hit["q"], "arthur")
+        self.assertEqual(hit["service"], "disney plus")
+        # a different service is a different recipe — falls to router
+        self.assertIsNone(
+            self.ledger.match_route("open arthur on hulu"))
+
     def test_match_route_never_replays_episode_args(self):
         # The review's bug: Jaccard matched "season 1 episode 2" to a
         # stored "...episode 1" recipe at 0.875 and served episode 1.

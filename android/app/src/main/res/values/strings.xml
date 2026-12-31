@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Stream Remote</string>
+    <string name="sc_listen">Listen</string>
+    <string name="btn_bluey">Bluey</string>
+    <string name="btn_pause">Pause</string>
+    <string name="btn_resume">Resume</string>
+    <string name="btn_mic">🎤</string>
+    <string name="btn_pin">Pin "Listen" shortcut</string>
+    <string name="pair_label">Host name (e.g. laptop, mac)</string>
+    <string name="pair_endpoint">Server (https://host.ts.net:8443)</string>
+    <string name="pair_token">Pairing token</string>
+    <string name="pair_save">Save pairing</string>
+    <string name="btn_addhost">Add another host</string>
+    <string name="btn_unpair">Unpair this host</string>
+    <string name="listening">Listening…</string>
+    <string name="hearing_ready">Say a command</string>
+    <string name="no_match">Not a known command</string>
+    <string name="offline">Remote offline</string>
+    <string name="mic_perm">Microphone permission needed for voice</string>
+</resources>

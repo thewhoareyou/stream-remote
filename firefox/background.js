@@ -1,0 +1,197 @@
+/* stream-remote background: native port lifecycle, enrollment, dispatch. */
+"use strict";
+
+const NATIVE_APP = "net.stream_remote.bridge";
+const MAX_BACKOFF = 30000;
+
+let port = null;
+let installationId = null;
+let managedTabId = null;
+let backoff = 1000;
+let generation = 0;
+
+async function getInstallationId() {
+  if (installationId) return installationId;
+  const s = await browser.storage.local.get("installation_id");
+  if (s.installation_id) {
+    installationId = s.installation_id;
+    return installationId;
+  }
+  installationId = crypto.randomUUID();
+  await browser.storage.local.set({ installation_id: installationId });
+  return installationId;
+}
+
+function connect() {
+  try {
+    port = browser.runtime.connectNative(NATIVE_APP);
+    if (browser.runtime.lastError)
+      console.error("connectNative lastError:", browser.runtime.lastError.message);
+  } catch (e) {
+    console.error("connectNative threw:", e && e.message);
+    scheduleReconnect();
+    return;
+  }
+  port.onDisconnect.addListener(() => {
+    const err = browser.runtime.lastError;
+    console.error("native port disconnected:", err ? err.message : "clean");
+    port = null;
+    scheduleReconnect();
+  });
+  port.onMessage.addListener((msg) => onCommand(msg));
+  backoff = 1000;
+}
+
+function scheduleReconnect() {
+  setTimeout(connect, backoff);
+  backoff = Math.min(backoff * 2, MAX_BACKOFF);
+}
+
+async function onCommand(msg) {
+  const { request_id, generation: gen, deadline_ms, ...cmd } = msg;
+  console.error("[sr] cmd", cmd.op, "deadline_ms:", deadline_ms);
+  if (gen !== generation && generation !== 0) {
+    // stale generation: refuse to replay into a new session
+    reply(request_id, { status: "rejected", code: "stale_generation",
+      message: "Command predates this browser session.", observed: {} });
+    return;
+  }
+  generation = gen;
+  const deadline = Date.now() + (deadline_ms || 4000);
+  try {
+    const result = await dispatch(cmd, deadline);
+    reply(request_id, result);
+  } catch (e) {
+    reply(request_id, { status: "unknown", code: "adapter_error",
+      message: String(e && e.message || e), observed: {} });
+  }
+}
+
+function reply(request_id, result) {
+  if (port) {
+    try { port.postMessage({ request_id, ...result }); } catch (_) {}
+  }
+}
+
+/* Managed-tab ownership: one Disney+ tab per browser lifetime. */
+async function ownedTab(createIfMissing, url) {
+  if (managedTabId !== null) {
+    try {
+      const t = await browser.tabs.get(managedTabId);
+      if (t && t.url && t.url.startsWith("https://www.disneyplus.com/"))
+        return t;
+    } catch (_) {}
+    managedTabId = null;
+  }
+  const candidates = await browser.tabs.query({
+    url: "https://www.disneyplus.com/*" });
+  if (candidates.length > 1)
+    throw { status: "unknown", code: "ambiguous_target",
+            message: "Multiple Disney+ tabs; owner must pick one." };
+  if (candidates.length === 1) {
+    managedTabId = candidates[0].id;
+    return candidates[0];
+  }
+  if (!createIfMissing) return null;
+  const tab = await browser.tabs.create({ url, active: true });
+  managedTabId = tab.id;
+  return tab;
+}
+
+function waitForTabComplete(tabId, deadline) {
+  return new Promise((resolve, reject) => {
+    const check = () => {
+      if (Date.now() > deadline) { reject(new Error("nav_deadline")); return; }
+      browser.tabs.get(tabId).then((t) => {
+        if (!t) return reject(new Error("tab_gone"));
+        if (t.status === "complete") resolve(t); else setTimeout(check, 250);
+      }).catch(reject);
+    };
+    check();
+  });
+}
+
+async function queryAdapter(tabId, request) {
+  return browser.tabs.sendMessage(tabId, request);
+}
+
+async function dispatch(cmd, deadline) {
+  const op = cmd.op;
+  const needsNav = op === "watch" || op === "details";
+  const url = cmd.title_url;
+  const tab = await ownedTab(needsNav, url);
+
+  if (!tab)
+    return { status: "unavailable", code: "no_managed_tab",
+      message: "No Disney+ tab and this command cannot create one.",
+      observed: {} };
+
+  await browser.tabs.update(tab.id, { active: true });
+  await browser.windows.update(tab.windowId, { focused: true }).catch(() => {});
+
+  if (needsNav) {
+    await waitForTabComplete(tab.id, deadline).catch(() => {});
+    const state = await queryAdapter(tab.id, { type: "observe" }).catch(() => null);
+    if (!state)
+      return { status: "unknown", code: "adapter_absent",
+        message: "Content adapter not present on this tab.", observed: {} };
+    const result = await navigateAndAct(tab.id, cmd, url, state, deadline);
+    return result;
+  }
+
+  // Non-navigation ops run against the managed tab's adapter
+  const result = await queryAdapter(tab.id,
+    { type: "act", op, seconds: cmd.seconds, points: cmd.points,
+      deadline }).catch((e) => ({ status: "unknown", code: "adapter_error",
+      message: String(e), observed: {} }));
+  return result;
+}
+
+async function navigateAndAct(tabId, cmd, url, state, deadline) {
+  const wantTitle = cmd.title;
+  const onSeriesPage = state.page === "series"
+    && state.identity_match === true;
+
+  if (!onSeriesPage) {
+    if (state.player === "playing" && state.identity_match === true) {
+      return { status: "ok", code: "already_playing",
+        message: `${wantTitle} is already playing.`, observed: state };
+    }
+    const cur = await browser.tabs.get(tabId).catch(() => null);
+    if (!cur || !cur.url || !cur.url.startsWith(url))
+      await browser.tabs.update(tabId, { url });
+    await waitForTabComplete(tabId, deadline).catch(() => {});
+    // The SPA mounts its details view well after document-complete —
+    // keep observing until it reports the title/controls, leaving ~10s
+    // of the deadline for act() to find and click the play control.
+    let after = null;
+    while (Date.now() < deadline - 10000) {
+      after = await queryAdapter(tabId, { type: "observe" })
+        .catch(() => null);
+      if (!after) break;
+      if (after.identity_match || after.player !== "none"
+          || (after.page === "series" && after.title_hint
+              && !/^disney\+/.test(after.title_hint)))
+        break;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    if (!after)
+      return { status: "unknown", code: "adapter_absent",
+        message: "Page loaded but adapter did not report.", observed: {} };
+    state = after;
+  }
+
+  if (state.gate)
+    return { status: "needs_input", code: state.gate,
+      message: `${wantTitle}: manual step needed (${state.gate}).`,
+      observed: state };
+
+  if (cmd.op === "details")
+    return { status: "ok", code: "details_shown",
+      message: `${wantTitle} details page is showing.`, observed: state };
+
+  // watch: find the verified primary action and verify playback advances
+  return queryAdapter(tabId, { type: "act", op: "watch", deadline });
+}
+
+connect();

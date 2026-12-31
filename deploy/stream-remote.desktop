@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Stream Remote controller
+Comment=Phone -> :99 Disney+ remote bridge
+Exec=__STREAM_REMOTE_ROOT__/deploy/run-controller.sh
+Terminal=false
+X-GNOME-Autostart-enabled=true

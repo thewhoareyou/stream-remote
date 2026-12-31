@@ -1,0 +1,235 @@
+/* stream-remote Disney+ adapter — runs as an isolated content script.
+   Reports state and performs verified controls only; the background
+   script owns navigation decisions. */
+"use strict";
+
+const EXPECTED_TITLE_HINTS = ["bluey"];   // catalog titles (lowercase)
+
+function visible(el) {
+  if (!el) return false;
+  const r = el.getBoundingClientRect();
+  const cs = getComputedStyle(el);
+  return r.width > 0 && r.height > 0 && cs.visibility !== "hidden"
+    && cs.display !== "none";
+}
+
+function byAccName(names) {
+  // accessible-name match on buttons/links — locale-checked labels
+  const want = names.map((n) => n.toLowerCase());
+  for (const el of document.querySelectorAll(
+      "button, [role=button], a[href]")) {
+    const label = ((el.getAttribute("aria-label") || "") + " " +
+                   (el.textContent || "")).trim().toLowerCase();
+    if (want.some((w) => label.includes(w)) && visible(el)
+        && !el.disabled) return el;
+  }
+  return null;
+}
+
+function detectGate() {
+  const body = (document.body && document.body.innerText || "")
+    .toLowerCase();
+  if (/sign in|log in|logg? ?in/.test(body) &&
+      !document.querySelector("video"))
+    return "sign_in";
+  if (/who'?s watching|choose your profile|select profile/.test(body))
+    return "profile_picker";
+  if (/enter your pin|parental controls/.test(body))
+    return "pin_gate";
+  if (/something went wrong|error code/.test(body) &&
+      document.querySelector("video") === null)
+    return "error_page";
+  return null;
+}
+
+function hasMedia(v) {
+  return v.readyState >= 1 || v.networkState >= 1 || !!v.src || !!v.srcObject;
+}
+
+function primaryVideo() {
+  const vids = [...document.querySelectorAll("video")].filter(visible);
+  if (!vids.length) return null;
+  // Disney+ mounts an empty placeholder shell next to the real stream:
+  // prefer videos that actually carry media, then largest.
+  vids.sort((a, b) =>
+    (hasMedia(b) - hasMedia(a)) ||
+    (b.getBoundingClientRect().width * b.getBoundingClientRect().height -
+     a.getBoundingClientRect().width * a.getBoundingClientRect().height));
+  return vids[0];
+}
+
+function classify() {
+  const url = location.href.toLowerCase();
+  const h1 = [...document.querySelectorAll("h1, [data-testid*=title]")]
+    .map((e) => (e.textContent || "").trim().toLowerCase()).join(" ");
+  const titleText = (document.title || "").toLowerCase() + " " + h1;
+  const identity = EXPECTED_TITLE_HINTS.some((t) => titleText.includes(t));
+
+  const gate = detectGate();
+  const video = primaryVideo();
+  const kind = /series|entity|browse/.test(url) ? "series" :
+               /play|video|watch/.test(url) ? "player" : "other";
+  const page = video ? "player" : (kind === "series" ? "series" : "other");
+
+  return {
+    page,
+    url_kind: kind,
+    identity_match: identity,
+    gate,
+    player: video ? (video.paused ? "paused" : "playing") : "none",
+    player_time: video ? video.currentTime : null,
+    title_hint: titleText.slice(0, 80)
+  };
+}
+
+/* Verify the media clock advances: sample currentTime twice. */
+async function advancing(video, ms = 1600, samples = 3) {
+  const times = [];
+  for (let i = 0; i < samples; i++) {
+    times.push(video.currentTime);
+    await new Promise((r) => setTimeout(r, ms / samples));
+  }
+  return times[times.length - 1] > times[0] + 0.05;
+}
+
+async function act(op, args) {
+  const deadline = args.deadline || (Date.now() + 4000);
+  const remain = () => Math.max(0, deadline - Date.now());
+  const state = classify();
+
+  if (state.gate)
+    return { status: "needs_input", code: state.gate,
+      message: `Manual step needed (${state.gate}).`, observed: state };
+
+  const video = primaryVideo();
+
+  if (op === "watch") {
+    if (video && !video.paused && await advancing(video))
+      return { status: "ok", code: "already_playing",
+        message: "Already playing.", observed: classify() };
+    if (video && video.paused) {
+      video.play().catch(() => {});
+      if (await advancing(video, Math.min(2000, remain() || 2000)))
+        return { status: "ok", code: "playing",
+          message: "Resumed playback.", observed: classify() };
+    }
+    // On series page: Disney's primary action is
+    // a[data-testid="playback-action-button"] (CONTINUE/RESTART/PLAY).
+    // Prefer a resume-style label over RESTART; fall back to acc-name.
+    // The SPA mounts content well after document-complete — poll for
+    // the control until ~1.2s before the deadline.
+    const findCtrl = () => {
+      const actions = [...document.querySelectorAll(
+        'a[data-testid="playback-action-button"]')].filter(visible);
+      return actions.find((b) =>
+          /continue|resume|play|watch/i.test(b.getAttribute("aria-label") || ""))
+        || actions[0]
+        || byAccName(["continue", "resume", "play", "watch now"]);
+    };
+    let ctrl = null;
+    while (!ctrl && Date.now() < deadline - 1200) {
+      ctrl = findCtrl();
+      if (!ctrl) await new Promise((r) => setTimeout(r, 350));
+    }
+    if (ctrl) {
+      ctrl.click();
+      await new Promise((r) => setTimeout(r, 1200));
+      // The player mounts an empty shell first; the real stream video
+      // follows. Keep sampling until one is actually advancing.
+      while (Date.now() < deadline - 1500) {
+        const v2 = primaryVideo();
+        if (v2 && !v2.paused
+            && await advancing(v2, Math.min(2500, remain() || 2500)))
+          return { status: "ok", code: "playing",
+            message: "Bluey is playing in Firefox.", observed: classify() };
+        if (v2 && v2.paused && hasMedia(v2))
+          v2.play().catch(() => {});
+        await new Promise((r) => setTimeout(r, 350));
+      }
+      return { status: "unknown", code: "click_unverified",
+        message: "Pressed the control but could not verify playback.",
+        observed: classify() };
+    }
+    return { status: "unsupported", code: "no_verified_control",
+      message: "On the right page but no usable Play control was found.",
+      observed: classify() };
+  }
+
+  if (op === "pause") {
+    if (!video)
+      return { status: "unavailable", code: "no_player",
+        message: "No playing media to pause.", observed: classify() };
+    if (video.paused)
+      return { status: "ok", code: "already_paused",
+        message: "Already paused.", observed: classify() };
+    video.pause();
+    return { status: "ok", code: "paused", message: "Paused.",
+      observed: classify() };
+  }
+
+  if (op === "resume") {
+    if (!video)
+      return { status: "unavailable", code: "no_player",
+        message: "No player to resume.", observed: classify() };
+    if (!video.paused)
+      return { status: "ok", code: "already_playing",
+        message: "Already playing.", observed: classify() };
+    video.play().catch(() => {});
+    if (await advancing(video, Math.min(2000, remain() || 2000)))
+      return { status: "ok", code: "playing", message: "Resumed.",
+        observed: classify() };
+    return { status: "unknown", code: "resume_unverified",
+      message: "Resume could not be verified.", observed: classify() };
+  }
+
+  if (op === "seek") {
+    if (!video)
+      return { status: "unavailable", code: "no_player",
+        message: "No player to seek.", observed: classify() };
+    const t = video.currentTime;
+    const end = video.seekable && video.seekable.length
+      ? video.seekable.end(video.seekable.length - 1) : (video.duration || t);
+    const target = Math.min(Math.max(0, t + (args.seconds || 0)), end);
+    video.currentTime = target;
+    await new Promise((r) => setTimeout(r, 300));
+    const ok = Math.abs(video.currentTime - target) < 1.5;
+    return { status: ok ? "ok" : "unknown",
+      code: ok ? "seek_done" : "seek_unverified",
+      message: ok ? `Seeked to ${Math.round(target)}s.` : "Seek unverified.",
+      observed: classify() };
+  }
+
+  if (op === "volume_step") {
+    if (!video)
+      return { status: "unavailable", code: "no_player",
+        message: "No player volume to change.", observed: classify() };
+    const was = video.volume;
+    video.volume = Math.min(1, Math.max(0, was + (args.points || 0) / 100));
+    return { status: "ok", code: "volume_set",
+      message: `Volume ${Math.round(video.volume * 100)}%.`,
+      observed: { ...classify(), volume: video.volume } };
+  }
+
+  if (op === "next_episode" || op === "skip_intro") {
+    const names = op === "next_episode"
+      ? ["next episode"] : ["skip intro", "skip"];
+    const btn = byAccName(names);
+    if (!btn)
+      return { status: "unsupported",
+        code: op === "next_episode" ? "no_next_control" : "no_skip_control",
+        message: "The control is not currently available.",
+        observed: classify() };
+    btn.click();
+    return { status: "ok", code: op + "_clicked",
+      message: "Control activated.", observed: {} };
+  }
+
+  return { status: "rejected", code: "unknown_op",
+    message: "Unsupported operation.", observed: {} };
+}
+
+browser.runtime.onMessage.addListener((req) => {
+  if (req.type === "observe") return Promise.resolve(classify());
+  if (req.type === "act") return act(req.op, req);
+  return Promise.resolve(null);
+});

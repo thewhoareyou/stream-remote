@@ -1,0 +1,464 @@
+#!/usr/bin/env python3
+"""stream-remote agent — freeform task executor.
+
+Escalation path for utterances that miss the phrase table. Known
+shapes run deterministic recipes; anything else runs a bounded
+screenshot -> point -> click loop against the managed Firefox via
+marionette. Scope: the managed browser window only — marionette can
+not actuate anything outside it.
+
+Model: a pointer VLM (holo-3.1:4b) served by Ollama — same machine, or
+anywhere reachable (e.g. tailscale serve on a faster box).
+
+Env:
+  STREAM_REMOTE_OLLAMA   base URL (default http://127.0.0.1:11434)
+  STREAM_REMOTE_MODEL    pointer model (default ahmadwaqar/holo-3.1:4b)
+"""
+import base64
+import http.client
+import json
+import os
+import re
+import socket
+import ssl
+import sys
+import time
+import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import intents
+
+OLLAMA = os.environ.get("STREAM_REMOTE_OLLAMA", "http://127.0.0.1:11434")
+MODEL = os.environ.get("STREAM_REMOTE_MODEL", "ahmadwaqar/holo-3.1:4b")
+HOST = "127.0.0.1"
+PORT = int(os.environ.get("STREAM_REMOTE_MARIONETTE_PORT", "2828"))
+
+MAX_STEPS = 10
+STEP_TIMEOUT = 120.0
+
+_PROGRESS = os.path.join(
+    os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"),
+    "stream-remote", "agent-progress")
+_TRANSCRIPT = _PROGRESS + "-transcript.jsonl"
+_TASK = None
+
+
+def _progress(line):
+    try:
+        os.makedirs(os.path.dirname(_PROGRESS), exist_ok=True)
+        with open(_PROGRESS, "w") as f:
+            f.write(json.dumps({"line": line, "ts": time.time()}))
+    except OSError:
+        pass
+
+
+def _transcript(rec):
+    rec["task"] = _TASK
+    try:
+        with open(_TRANSCRIPT, "a") as f:
+            f.write(json.dumps(rec) + "\n")
+    except OSError:
+        pass
+
+
+def _finish(r):
+    _transcript({"done": True, "result": r,
+                 "elapsed": round(time.time() - (_TASK or 0), 1)})
+    _progress(str(r.get("message") or ""))
+    return r
+
+
+SYS = """You control one Firefox browser window via actions.
+Reply with ONE JSON object only. Actions:
+{"action":"click","x":0-1000,"y":0-1000}  normalized coords, top-left origin
+{"action":"navigate","url":"https://..."}
+{"action":"type","text":"..."}  types into the focused field
+{"action":"key","key":"enter|escape|tab|backspace"}
+{"action":"scroll","dy":-500..500}
+{"action":"done","message":"short result sentence"}
+{"action":"fail","message":"why it cannot be done"}
+Every action object MUST also carry "why":"the UI target you intend
+(e.g. 'first video thumbnail')" — a few words, for the user log.
+Rules: act once per reply; prefer navigate for known sites; click the
+center of the target; when the goal is visibly achieved, reply done."""
+
+VERIFY_SYS = ("Look at the screenshot. Reply ONLY with "
+              "{\"done\":true,\"message\":\"what was achieved, "
+              "in <=8 words\"} if the goal is visibly achieved, "
+              "otherwise {\"done\":false}.")
+
+
+# ---------- marionette ----------
+
+def _rp(s, b):
+    while b":" not in b:
+        c = s.recv(65536)
+        if not c:
+            raise EOFError("marionette closed")
+        b += c
+    h, _, r = b.partition(b":")
+    n = int(h)
+    while len(r) < n:
+        c = s.recv(65536)
+        if not c:
+            raise EOFError("marionette closed mid-packet")
+        r += c
+    return json.loads(r[:n]), r[n:]
+
+
+class Marionette:
+    def __init__(self):
+        self.s = socket.create_connection((HOST, PORT), timeout=10)
+        self.s.settimeout(60)
+        self.b = b""
+        self.mid = 0
+        _, self.b = _rp(self.s, self.b)
+        self.cmd("WebDriver:NewSession", {"capabilities": {}})
+
+    def cmd(self, name, params=None):
+        self.mid += 1
+        body = json.dumps([0, self.mid, name, params or {}]).encode()
+        self.s.sendall(str(len(body)).encode() + b":" + body)
+        while True:
+            pk, self.b = _rp(self.s, self.b)
+            if pk[0] == 1:
+                if pk[2] is not None:
+                    raise RuntimeError(f"{name}: {pk[2]}")
+                return pk[3]
+
+    def switch_content_tab(self):
+        hs = self.cmd("WebDriver:GetWindowHandles")
+        hs = hs.get("value", hs) if isinstance(hs, dict) else hs
+        best = first = None
+        for h in hs:
+            try:
+                self.cmd("WebDriver:SwitchToWindow", {"handle": h})
+                url = self.cmd("WebDriver:GetCurrentURL").get("value", "")
+            except Exception:
+                continue
+            if first is None:
+                first = h
+            if url.startswith("http"):
+                best = h
+        target = best or first or self._new_tab()
+        if target is None:
+            raise RuntimeError("no content tab")
+        self.cmd("WebDriver:SwitchToWindow", {"handle": target})
+
+    def _new_tab(self):
+        for kind in ("tab", "window"):
+            try:
+                r = self.cmd("WebDriver:NewWindow",
+                             {"type": kind, "focus": True})
+            except Exception:
+                continue
+            v = r.get("value", r) if isinstance(r, dict) else {}
+            if isinstance(v, dict) and v.get("handle"):
+                return v["handle"]
+        return None
+
+    def url(self):
+        return self.cmd("WebDriver:GetCurrentURL").get("value", "")
+
+    def nav(self, url):
+        self.cmd("WebDriver:Navigate", {"url": url})
+
+    def shot_b64(self):
+        return self.cmd("WebDriver:TakeScreenshot",
+                        {"full": False}).get("value", "")
+
+    def eval(self, script, timeout_ms=15000):
+        r = self.cmd("WebDriver:ExecuteAsyncScript", {
+            "script": script, "args": [], "scriptTimeout": timeout_ms})
+        return r.get("value")
+
+    def probe(self, expr):
+        """Wrap an IIFE expression in the async done() call."""
+        return self.eval(
+            "const d=arguments[arguments.length-1];"
+            f"d(({expr})());")
+
+    def viewport(self):
+        r = self.eval(
+            "const d=arguments[arguments.length-1];"
+            "d({w:innerWidth,h:innerHeight});")
+        return r or {"w": 1280, "h": 800}
+
+    def click_norm(self, nx, ny):
+        v = self.viewport()
+        px = int(max(0, min(1000, nx)) / 1000 * v["w"])
+        py = int(max(0, min(1000, ny)) / 1000 * v["h"])
+        self.cmd("WebDriver:PerformActions", {"actions": [{
+            "type": "pointer", "id": "m",
+            "parameters": {"pointerType": "mouse"},
+            "actions": [
+                {"type": "pointerMove", "duration": 0, "x": px, "y": py},
+                {"type": "pointerDown", "button": 0},
+                {"type": "pointerUp", "button": 0}]}]})
+
+    def type_text(self, text):
+        keys = [{"type": "keyDown", "value": ch}
+                for ch in text]
+        keys += [{"type": "keyUp", "value": ch} for ch in text]
+        self.cmd("WebDriver:PerformActions", {"actions": [{
+            "type": "key", "id": "k", "actions": keys}]})
+
+    def key(self, name):
+        kmap = {"enter": "\ue007", "escape": "\ue00c",
+                "tab": "\ue004", "backspace": "\ue003"}
+        val = kmap.get(name.lower(), name)
+        self.cmd("WebDriver:PerformActions", {"actions": [{
+            "type": "key", "id": "k", "actions": [
+                {"type": "keyDown", "value": val},
+                {"type": "keyUp", "value": val}]}]})
+
+    def scroll(self, dy):
+        self.eval("const d=arguments[arguments.length-1];"
+                  f"window.scrollBy(0,{int(dy)});d(true);")
+
+
+# ---------- ollama ----------
+
+def ollama_chat(messages, model=MODEL):
+    m = re.match(r"(https?)://([^/:]+)(?::(\d+))?", OLLAMA)
+    scheme, host, port = m.group(1), m.group(2), int(m.group(3) or 443)
+    conn = (http.client.HTTPSConnection if scheme == "https"
+            else http.client.HTTPConnection)(
+        host, port, timeout=90,
+        **({"context": ssl.create_default_context()}
+           if scheme == "https" else {}))
+    body = json.dumps({
+        "model": model, "stream": False, "format": "json",
+        "options": {"temperature": 0},
+        "messages": messages}).encode()
+    # skip_host: Ollama 403s/404s on non-localhost Host headers, and
+    # conn.request() would otherwise also auto-add the tailnet host.
+    conn.putrequest("POST", "/api/chat", skip_host=True)
+    conn.putheader("Host", "localhost:11434")
+    conn.putheader("Content-Type", "application/json")
+    conn.putheader("Content-Length", str(len(body)))
+    conn.endheaders(body)
+    resp = conn.getresponse()
+    data = resp.read()
+    conn.close()
+    if resp.status != 200:
+        raise RuntimeError(f"ollama {resp.status}: {data[:200]!r}")
+    return json.loads(data)["message"]["content"]
+
+
+# ---------- deterministic recipes ----------
+
+SITES = {
+    "youtube": "https://www.youtube.com/",
+    "twitch": "https://www.twitch.tv/",
+    "netflix": "https://www.netflix.com/",
+    "reddit": "https://www.reddit.com/",
+    "disney+": "https://www.disneyplus.com/",
+    "disney plus": "https://www.disneyplus.com/",
+    "hulu": "https://www.hulu.com/",
+    "gmail": "https://mail.google.com/",
+    "github": "https://github.com/",
+}
+
+VIDEO_PROBE = (
+    "const d=arguments[arguments.length-1];"
+    "const pick=()=>{const vs=[...document.querySelectorAll('video')]"
+    ".filter(v=>v.readyState>0||v.src||v.currentTime>0);"
+    "return vs[0]||document.querySelector('video');};"
+    "const v=pick();if(!v){d(null);return;}"
+    "const t1=v.currentTime;setTimeout(()=>d({paused:v.paused,"
+    "t1:Math.round(t1*10)/10,t2:Math.round(v.currentTime*10)/10}),1500);")
+
+
+def _playing(m):
+    v = m.eval(VIDEO_PROBE)
+    return bool(v) and not v["paused"] and v["t2"] > v["t1"]
+
+
+def recipe_youtube(m, query):
+    _progress(f"searching youtube for {query}")
+    q = re.sub(r"\s+", "+", query.strip())
+    m.nav(f"https://www.youtube.com/results?search_query={q}")
+    time.sleep(4)
+    ok = m.eval(
+        "const d=arguments[arguments.length-1];"
+        "const a=document.querySelector('ytd-video-renderer "
+        "a#video-title-link, a#video-title-link, ytd-video-renderer "
+        "a#thumbnail');if(a){a.scrollIntoView({block:'center'});"
+        "d({href:a.getAttribute('href')||''});}else d(null);")
+    if not ok:
+        return {"status": "unknown", "code": "no_results",
+                "message": "Search opened but no result was found."}
+    time.sleep(0.5)
+    found = m.eval(
+        "const d=arguments[arguments.length-1];"
+        "const a=document.querySelector('ytd-video-renderer "
+        "a#video-title-link, a#video-title-link, ytd-video-renderer "
+        "a#thumbnail');if(!a){d(false);return;}"
+        "const r=a.getBoundingClientRect();"
+        "d({x:(r.left+r.width/2)/innerWidth*1000,"
+        "y:(r.top+r.height/2)/innerHeight*1000});")
+    if found:
+        _progress("clicking first result")
+        m.click_norm(int(found["x"]), int(found["y"]))
+    time.sleep(5)
+    _progress("verifying playback")
+    if _playing(m):
+        return {"status": "ok", "code": "playing",
+                "message": f"Playing on YouTube: {query}."}
+    return {"status": "unknown", "code": "playback_unverified",
+            "message": "Opened the video but playback is unverified."}
+
+
+def try_intent(m, intent):
+    """intent -> deterministic executor, or None to escalate to the
+    VLM. Executors are marionette-scoped: this host's hands only reach
+    inside the managed Firefox window."""
+    kind = intent["kind"]
+    if kind == "youtube_play":
+        return recipe_youtube(m, intent["q"])
+    if kind == "search":
+        q = intent["q"]
+        _progress(f"opening google results for {q!r}")
+        m.nav("https://www.google.com/search?q=" + urllib.parse.quote(q))
+        time.sleep(2)
+        return vlm_task(
+            m, "On the Google results page, click the result link "
+            f"that best matches {q!r} (skip ads and sponsored panels).")
+    if kind in ("open", "go_to"):
+        site = intent["thing"].lower()
+        if site in SITES:
+            m.nav(SITES[site])
+            return {"status": "ok", "code": "opened",
+                    "message": f"Opened {site}."}
+        if re.fullmatch(r"[\w.-]+\.(com|net|org|io|dev|tv|app)", site):
+            m.nav(f"https://{site}/")
+            return {"status": "ok", "code": "opened",
+                    "message": f"Opened {site}."}
+        return None
+    if kind == "devin":
+        m.nav("https://devin.ai")
+        return {"status": "ok", "code": "opened",
+                "message": "Opened devin.ai — browser control only on "
+                           "this host."}
+    return None
+
+
+# ---------- VLM loop ----------
+
+def vlm_task(m, goal):
+    _progress(f"asking the agent: {goal[:60]}")
+    history = []
+    start = time.time()
+    for step in range(MAX_STEPS):
+        if time.time() - start > STEP_TIMEOUT:
+            return _finish({"status": "unknown", "code": "timeout",
+                            "message": "Ran out of time mid-task."})
+        try:
+            shot = m.shot_b64()
+        except Exception as e:
+            return _finish({"status": "unknown", "code": "shot_failed",
+                            "message": f"Screenshot failed: {e}"})
+        msg = [{"role": "system", "content": SYS},
+               {"role": "user",
+                "content": (f"Goal: {goal}\n"
+                            f"Current URL: {m.url()}\n"
+                            f"Actions so far: {json.dumps(history) or '[]'}"
+                            "\nReply with ONE JSON action."),
+                "images": [shot]}]
+        try:
+            raw = ollama_chat(msg)
+        except Exception as e:
+            return _finish({"status": "unknown", "code": "model_failed",
+                            "message": f"Pointer model failed: {e}"})
+        try:
+            act = json.loads(raw.strip().removeprefix("```json")
+                             .removesuffix("```").strip())
+        except Exception:
+            act = {"action": "fail",
+                   "message": f"unparsable reply: {raw[:120]}"}
+        action = act.get("action")
+        history.append(action)
+        why = act.get("why")
+        _progress(f"step {step + 1}: {action}"
+                  + (f" — {why}" if why else ""))
+        _transcript({"goal": goal, "step": step + 1, "action": act,
+                     "err": None, "t": round(time.time() - start, 1)})
+        try:
+            if action == "click":
+                m.click_norm(int(act.get("x", 500)),
+                             int(act.get("y", 500)))
+            elif action == "navigate" and isinstance(act.get("url"), str):
+                u = act["url"]
+                if not u.startswith("http"):
+                    u = "https://" + u
+                m.nav(u)
+            elif action == "type" and isinstance(act.get("text"), str):
+                m.type_text(act["text"])
+            elif action == "key":
+                m.key(str(act.get("key", "enter")))
+            elif action == "scroll":
+                m.scroll(int(act.get("dy", 400)))
+            elif action == "done":
+                return _finish({"status": "ok", "code": "task_done",
+                                "message": str(act.get("message")
+                                               or "Done.")})
+            elif action == "fail":
+                return _finish({"status": "unsupported",
+                                "code": "task_failed",
+                                "message": str(act.get("message")
+                                               or "Failed.")})
+            else:
+                history[-1] = f"unknown:{action}"
+        except Exception as e:
+            history[-1] = f"{action}:ERR {e}"
+        # Verify only after consequential actions (click/key) —
+        # type/scroll/navigate rarely complete a goal and each check
+        # costs a model call.
+        if action in ("click", "key"):
+            time.sleep(1.0)
+            try:
+                shot2 = m.shot_b64()
+                v = ollama_chat([
+                    {"role": "system", "content": VERIFY_SYS},
+                    {"role": "user",
+                     "content": f"Goal: {goal}\nJust did: {json.dumps(act)}",
+                     "images": [shot2]}])
+                vv = json.loads(v.strip().removeprefix("```json")
+                                .removesuffix("```").strip())
+                _transcript({"step": step + 1, "verify": vv})
+                if vv.get("done"):
+                    return _finish({"status": "ok", "code": "task_done",
+                                    "message": str(vv.get("message")
+                                                   or "Done.")})
+            except Exception:
+                pass
+        # same action 3x in a row = probably stuck or already achieved
+        if len(history) >= 3 and history[-3:] == [action] * 3:
+            return _finish({"status": "ok", "code": "task_done",
+                            "message": f"Applied '{json.dumps(act)[:80]}'."})
+        time.sleep(0.2)
+    return _finish({"status": "unknown", "code": "step_cap",
+                    "message": "Hit the step cap without finishing."})
+
+
+def run(text):
+    global _TASK
+    _TASK = int(time.time())
+    m = Marionette()
+    m.switch_content_tab()
+    intent = intents.parse(text)
+    r = try_intent(m, intent) if intent else None
+    if r is not None:
+        _finish(r)
+        return r
+    return vlm_task(m, text)
+
+
+if __name__ == "__main__":
+    goal = " ".join(sys.argv[1:]).strip() or "open youtube"
+    try:
+        print(json.dumps(run(goal)))
+    except Exception as e:
+        print(json.dumps({"status": "unknown", "code": "agent_error",
+                          "message": str(e)}))

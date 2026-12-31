@@ -1,0 +1,299 @@
+package com.michael.streamremote
+
+import android.content.Context
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
+import java.util.UUID
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.X509TrustManager
+
+/**
+ * One-shot command client: POST /v1/commands, then poll /v1/commands/{id}
+ * if the response is lost. Never reissues the command itself.
+ */
+object RemoteClient {
+    private const val CONNECT_MS = 5_000
+    private const val READ_MS = 35_000   // above worst-case host time (15s browser-launch wait + 15s nav)
+    private const val READ_MS_TASK = 140_000  // VLM task loop can take ~2min
+    private const val MAX_BODY = 2048
+
+    data class Outcome(
+        val status: String,
+        val code: String,
+        val message: String,
+        val requestId: String,
+    )
+
+    sealed class Reply {
+        data class Done(val outcome: Outcome) : Reply()
+        data object Offline : Reply()
+        data class AuthFailed(val code: Int) : Reply()
+    }
+
+    /** sha256 fingerprint of a leaf cert, colon-hex (openssl style). */
+    fun fingerprint(c: X509Certificate): String =
+        MessageDigest.getInstance("SHA-256").digest(c.encoded)
+            .joinToString(":") { "%02X".format(it) }
+
+    /** Trust manager accepting ONLY the pinned leaf cert — for pinned
+     *  hosts the pin IS the identity, so hostname checks are skipped. */
+    private fun pinnedFactory(pin: String): SSLSocketFactory {
+        val tm = object : X509TrustManager {
+            override fun checkServerTrusted(
+                    chain: Array<X509Certificate>, authType: String) {
+                if (!fingerprint(chain[0]).equals(pin, ignoreCase = true))
+                    throw CertificateException("cert pin mismatch")
+            }
+            override fun checkClientTrusted(
+                    chain: Array<X509Certificate>, authType: String) {}
+            override fun getAcceptedIssuers(): Array<X509Certificate> =
+                emptyArray()
+        }
+        return SSLContext.getInstance("TLS")
+            .apply { init(null, arrayOf(tm), null) }.socketFactory
+    }
+
+    /** Capture an endpoint's leaf-cert fingerprint without trusting it —
+     *  pairing UI only: shows what would be pinned. Never used to carry
+     *  a request. */
+    fun serverCertFingerprint(endpoint: String): String? = runCatching {
+        val all = object : X509TrustManager {
+            override fun checkServerTrusted(
+                    chain: Array<X509Certificate>, authType: String) {}
+            override fun checkClientTrusted(
+                    chain: Array<X509Certificate>, authType: String) {}
+            override fun getAcceptedIssuers(): Array<X509Certificate> =
+                emptyArray()
+        }
+        val sc = SSLContext.getInstance("TLS")
+            .apply { init(null, arrayOf(all), null) }
+        val c = (URL("$endpoint/v1/arm").openConnection()
+                as HttpsURLConnection).apply {
+            sslSocketFactory = sc.socketFactory
+            hostnameVerifier = HostnameVerifier { _, _ -> true }
+            connectTimeout = CONNECT_MS
+            readTimeout = CONNECT_MS
+        }
+        runCatching { c.responseCode }
+        (c.serverCertificates?.firstOrNull() as? X509Certificate)
+            ?.let { fingerprint(it) }
+    }.getOrNull()
+
+    private fun conn(ctx: Context, path: String,
+                     host: PairingStore.Host? = null): HttpURLConnection {
+        val h = host ?: PairingStore.activeHost(ctx)
+            ?: throw IllegalStateException("not paired")
+        return (URL("${h.endpoint}$path").openConnection() as HttpURLConnection).apply {
+            if (this is HttpsURLConnection && h.certPin != null) {
+                sslSocketFactory = pinnedFactory(h.certPin)
+                hostnameVerifier = HostnameVerifier { _, _ -> true }
+            }
+            connectTimeout = CONNECT_MS
+            readTimeout = READ_MS
+            setRequestProperty("Authorization",
+                "Bearer ${PairingStore.tokenFor(ctx, h)}")
+            setRequestProperty("Accept", "application/json")
+            instanceFollowRedirects = false
+        }
+    }
+
+    fun command(ctx: Context, parsed: PhraseTable.Parsed,
+                host: PairingStore.Host? = null): Reply {
+        val id = UUID.randomUUID().toString()
+        val body = JSONObject().apply {
+            put("id", id)
+            put("sent_at", isoNow())
+            put("op", parsed.op)
+            parsed.title?.let { put("title", it) }
+            parsed.seconds?.let { put("seconds", it) }
+            parsed.points?.let { put("points", it) }
+        }.toString()
+        if (body.toByteArray().size > MAX_BODY) return Reply.Offline
+
+        return try {
+            val c = conn(ctx, "/v1/commands", host).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            c.outputStream.use { it.write(body.toByteArray()) }
+            when (c.responseCode) {
+                200 -> parseOutcome(id, c.inputStream.readBytes().toString(Charsets.UTF_8))
+                401, 403 -> Reply.AuthFailed(c.responseCode)
+                else -> lookup(ctx, id, host)
+            }
+        } catch (e: IOException) {
+            lookup(ctx, id, host)
+        }
+    }
+
+    /** Fire-and-forget: record a heard phrase on the host so misses feed
+     *  back into the phrase table. Never blocks, never surfaces errors. */
+    fun logUtterance(ctx: Context, text: String, parsed: PhraseTable.Parsed?,
+                     host: PairingStore.Host? = null) {
+        val body = JSONObject().apply {
+            put("text", text.take(300))
+            put("matched", parsed != null)
+            parsed?.op?.let { put("op", it) }
+        }.toString()
+        try {
+            val c = conn(ctx, "/v1/utterances", host).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            c.outputStream.use { it.write(body.toByteArray()) }
+            c.responseCode  // drain
+        } catch (_: Exception) {}
+    }
+
+    /** Freeform task escalation — utterance that missed the phrase
+     *  table. Host runs the agent loop; may take ~2min. */
+    fun task(ctx: Context, text: String,
+             host: PairingStore.Host? = null): Reply {
+        val body = JSONObject().apply { put("text", text.take(300)) }.toString()
+        return try {
+            val c = conn(ctx, "/v1/task", host).apply {
+                requestMethod = "POST"
+                doOutput = true
+                readTimeout = READ_MS_TASK
+                setRequestProperty("Content-Type", "application/json")
+            }
+            c.outputStream.use { it.write(body.toByteArray()) }
+            when (c.responseCode) {
+                200 -> {
+                    val o = JSONObject(c.inputStream.readBytes().toString(Charsets.UTF_8))
+                    Reply.Done(Outcome(
+                        o.optString("status", "unknown"),
+                        o.optString("code", ""),
+                        o.optString("message", ""), ""))
+                }
+                401, 403 -> Reply.AuthFailed(c.responseCode)
+                else -> Reply.Offline
+            }
+        } catch (e: IOException) {
+            Reply.Offline
+        }
+    }
+
+    /** Privacy-grant probe on a macOS host; null when unsupported. */
+    fun permissions(ctx: Context, host: PairingStore.Host? = null): JSONObject? {
+        return try {
+            val c = conn(ctx, "/v1/permissions", host)
+            if (c.responseCode != 200) return null
+            JSONObject(c.inputStream.readBytes().toString(Charsets.UTF_8))
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** Opens the settings pane for the first missing grant on the host;
+     *  returns the host's message, or null when unsupported/failed. */
+    fun requestPermissions(ctx: Context, host: PairingStore.Host? = null): String? {
+        return try {
+            val c = conn(ctx, "/v1/permissions/request", host).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            c.outputStream.use { it.write("{}".toByteArray()) }
+            if (c.responseCode != 200) return null
+            JSONObject(c.inputStream.readBytes().toString(Charsets.UTF_8))
+                .optString("message").ifEmpty { null }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** Builds + installs streamremote-helper on the host (macOS);
+     *  returns the install log tail, or null when unsupported. */
+    fun installHelper(ctx: Context, host: PairingStore.Host? = null): String? {
+        return try {
+            val c = conn(ctx, "/v1/helper/install", host).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                readTimeout = 300_000
+            }
+            c.outputStream.use { it.write("{}".toByteArray()) }
+            if (c.responseCode != 200) return null
+            val o = JSONObject(
+                c.inputStream.readBytes().toString(Charsets.UTF_8))
+            if (o.optBoolean("installed")) "Helper installed — grant next"
+            else o.optString("log").ifEmpty { null }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** Arm the host's task tier for the next ~2 minutes — the app's
+     *  presence handshake. Called on resume + heartbeat while open. */
+    fun arm(ctx: Context, host: PairingStore.Host? = null) {
+        try {
+            val c = conn(ctx, "/v1/arm", host).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            c.outputStream.use { it.write("{}".toByteArray()) }
+            c.responseCode  // drain
+        } catch (_: Exception) {}
+    }
+
+    /** Live progress line from the running task agent; null when idle. */
+    fun taskProgress(ctx: Context, host: PairingStore.Host? = null): String? {
+        return try {
+            val c = conn(ctx, "/v1/task/progress", host)
+            if (c.responseCode != 200) return null
+            JSONObject(c.inputStream.readBytes().toString(Charsets.UTF_8))
+                .optString("line").ifEmpty { null }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** After a lost response, look up the original ID — never re-execute. */
+    private fun lookup(ctx: Context, id: String,
+                       host: PairingStore.Host? = null): Reply {
+        return try {
+            val c = conn(ctx, "/v1/commands/$id", host)
+            when (c.responseCode) {
+                200 -> parseOutcome(id, c.inputStream.readBytes().toString(Charsets.UTF_8))
+                202 -> Reply.Done(Outcome("pending", "pending",
+                    "Still working on it.", id))
+                401, 403 -> Reply.AuthFailed(c.responseCode)
+                else -> Reply.Offline
+            }
+        } catch (e: IOException) {
+            Reply.Offline
+        }
+    }
+
+    private fun parseOutcome(id: String, json: String): Reply {
+        return try {
+            val o = JSONObject(json)
+            Reply.Done(Outcome(
+                status = o.optString("status", "unknown"),
+                code = o.optString("code", ""),
+                message = o.optString("message", ""),
+                requestId = o.optString("id", id)))
+        } catch (e: Exception) {
+            Reply.Offline
+        }
+    }
+
+    private fun isoNow(): String {
+        val f = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            java.util.Locale.US)
+        f.timeZone = java.util.TimeZone.getTimeZone("UTC")
+        return f.format(java.util.Date())
+    }
+}

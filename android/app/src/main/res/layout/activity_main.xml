@@ -1,0 +1,265 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:fitsSystemWindows="true">
+
+<ScrollView
+    android:layout_width="match_parent"
+    android:layout_height="0dp"
+    android:layout_weight="1"
+    android:fillViewport="true">
+
+<LinearLayout
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:padding="24dp">
+
+    <!-- Pairing form (first run / unpaired / add-host) -->
+    <LinearLayout
+        android:id="@+id/pairing"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Add host"
+            android:textSize="20sp"
+            android:paddingBottom="8dp" />
+
+        <EditText
+            android:id="@+id/pair_label"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="@string/pair_label"
+            android:autofillHints=""
+            android:importantForAutofill="no" />
+
+        <EditText
+            android:id="@+id/pair_endpoint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="@string/pair_endpoint"
+            android:inputType="textUri"
+            android:autofillHints=""
+            android:importantForAutofill="no" />
+
+        <EditText
+            android:id="@+id/pair_token"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="@string/pair_token"
+            android:inputType="textPassword"
+            android:autofillHints=""
+            android:importantForAutofill="no" />
+
+        <Button
+            android:id="@+id/btn_pair_save"
+            android:layout_width="match_parent"
+            android:layout_height="64dp"
+            android:text="@string/pair_save"
+            android:textSize="20sp" />
+
+        <TextView
+            android:id="@+id/pair_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingTop="8dp"
+            android:textSize="14sp" />
+    </LinearLayout>
+
+    <!-- PIN lock (only when a PIN is set and unlock is stale) -->
+    <LinearLayout
+        android:id="@+id/lock"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/lock_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="App PIN"
+            android:textSize="20sp"
+            android:paddingBottom="8dp" />
+
+        <EditText
+            android:id="@+id/lock_pin"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="PIN"
+            android:inputType="numberPassword"
+            android:autofillHints=""
+            android:importantForAutofill="no" />
+
+        <Button
+            android:id="@+id/btn_unlock"
+            android:layout_width="match_parent"
+            android:layout_height="64dp"
+            android:text="Unlock"
+            android:textSize="20sp" />
+
+        <TextView
+            android:id="@+id/lock_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingTop="8dp"
+            android:textSize="14sp" />
+    </LinearLayout>
+
+    <!-- Button remote -->
+    <LinearLayout
+        android:id="@+id/remote"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/version_line"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingBottom="8dp"
+            android:textSize="13sp" />
+
+        <Spinner
+            android:id="@+id/host_spinner"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp" />
+
+        <Button
+            android:id="@+id/btn_mic"
+            android:layout_width="match_parent"
+            android:layout_height="80dp"
+            android:text="@string/btn_mic"
+            android:textSize="28sp" />
+
+        <Button
+            android:id="@+id/btn_bluey"
+            android:layout_width="match_parent"
+            android:layout_height="72dp"
+            android:text="@string/btn_bluey"
+            android:textSize="24sp" />
+
+        <Button
+            android:id="@+id/btn_pause"
+            android:layout_width="match_parent"
+            android:layout_height="72dp"
+            android:text="@string/btn_pause"
+            android:textSize="24sp" />
+
+        <Button
+            android:id="@+id/btn_resume"
+            android:layout_width="match_parent"
+            android:layout_height="72dp"
+            android:text="@string/btn_resume"
+            android:textSize="24sp" />
+
+        <Button
+            android:id="@+id/btn_pin"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:text="@string/btn_pin"
+            android:textSize="14sp" />
+
+        <Button
+            android:id="@+id/btn_perms"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:visibility="gone"
+            android:textSize="14sp" />
+
+        <Button
+            android:id="@+id/btn_setpin"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:text="Set app PIN"
+            android:textSize="14sp" />
+
+        <Button
+            android:id="@+id/btn_locknow"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:text="Lock now"
+            android:textSize="14sp" />
+    </LinearLayout>
+
+    <!-- Hosts management -->
+    <LinearLayout
+        android:id="@+id/hosts"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Paired hosts"
+            android:textSize="20sp"
+            android:paddingBottom="8dp" />
+
+        <LinearLayout
+            android:id="@+id/hosts_list"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+
+        <Button
+            android:id="@+id/btn_addhost"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:text="@string/btn_addhost"
+            android:textSize="14sp" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/last_result"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingTop="16dp"
+        android:textSize="18sp" />
+</LinearLayout>
+</ScrollView>
+
+<!-- Bottom nav -->
+<LinearLayout
+    android:id="@+id/navbar"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="horizontal"
+    android:visibility="gone"
+    android:background="#14181F">
+
+    <Button
+        android:id="@+id/nav_remote"
+        android:layout_width="0dp"
+        android:layout_height="56dp"
+        android:layout_weight="1"
+        android:text="Remote"
+        android:textSize="16sp" />
+
+    <Button
+        android:id="@+id/nav_listen"
+        android:layout_width="0dp"
+        android:layout_height="56dp"
+        android:layout_weight="1"
+        android:text="Listen"
+        android:textSize="16sp" />
+
+    <Button
+        android:id="@+id/nav_hosts"
+        android:layout_width="0dp"
+        android:layout_height="56dp"
+        android:layout_weight="1"
+        android:text="Hosts"
+        android:textSize="16sp" />
+</LinearLayout>
+</LinearLayout>

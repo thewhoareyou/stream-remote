@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "stream-remote command result",
+  "type": "object",
+  "required": ["id", "status"],
+  "properties": {
+    "id": { "type": "string", "format": "uuid" },
+    "status": {
+      "type": "string",
+      "enum": ["pending", "ok", "needs_input", "unsupported",
+               "unavailable", "unknown", "rejected"]
+    },
+    "code": {
+      "type": "string",
+      "description": "machine-readable outcome e.g. playing, already_playing, paused, needs_input, ambiguous_target, browser_unavailable, remote_offline"
+    },
+    "message": { "type": "string", "maxLength": 200 },
+    "observed": {
+      "type": "object",
+      "description": "evidence only — title, player state, focused. Never page contents, cookies or URLs."
+    }
+  },
+  "additionalProperties": false
+}

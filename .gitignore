@@ -1,0 +1,14 @@
+deploy/controller.env
+controller/requests.db
+__pycache__/
+*.pyc
+.venv/
+dist/
+*.pyc
+deploy/macos/controller.env
+*.apk
+
+# macOS runtime + helper build artifacts
+run/
+deploy/macos/bin/
+deploy/tls/

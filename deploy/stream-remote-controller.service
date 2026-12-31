@@ -1,0 +1,21 @@
+[Unit]
+Description=Stream-remote controller (phone -> :99 Disney+ bridge)
+PartOf=moonlight-headless-session.service
+After=moonlight-headless-session.service
+
+[Service]
+Type=exec
+User=__USER__
+WorkingDirectory=__STREAM_REMOTE_ROOT__/controller
+Environment=HOME=/home/__USER__
+Environment=DISPLAY=:99
+Environment=XAUTHORITY=/etc/moonlight-headless/Xauthority
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+EnvironmentFile=__STREAM_REMOTE_ROOT__/deploy/controller.env
+ExecStart=/usr/bin/python3 -m uvicorn app:app --host 127.0.0.1 --port 8787
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,11 @@
+{
+  "titles": {
+    "bluey": {
+      "display_name": "Bluey",
+      "series_url": "https://www.disneyplus.com/browse/entity-25136b6c-1a29-4770-b752-012f19d228e9",
+      "expected_identity": "Bluey",
+      "locale": "en",
+      "approved_hosts": ["www.disneyplus.com"]
+    }
+  }
+}

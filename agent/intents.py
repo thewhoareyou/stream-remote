@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""stream-remote — shared utterance -> intent grammar.
+
+ONE parser for every OS agent. The agents differ in *executors*
+(marionette-scoped Firefox on Linux, desktop-wide helper on macOS),
+never in what an utterance means. Adding a phrase shape here gives it
+to every host at once; per-OS gaps are explicit `unsupported` results,
+not silent VLM wanderings.
+
+parse(text) -> {"kind": ..., ...} or None (freeform -> VLM tier).
+Kinds:
+  youtube_play  {q}       "play X on youtube" / "open youtube and play X"
+  search        {q}       "search for X" / "find X website" / "google X"
+  open          {thing}   "open/launch/start X"
+  go_to         {thing}   "go to/visit/browse to X"
+  devin         {text}    anything mentioning devin/conversation/thread
+"""
+import re
+
+_YT = (
+    re.compile(r"open\s+youtube\s+and\s+play\s+(.+)$", re.I),
+    re.compile(r"(?:play|watch|put on|show me|search for)\s+"
+               r"(.+?)\s+on\s+youtube$", re.I),
+)
+_SEARCH = (
+    re.compile(r"search\s+(?:for\s+)?(.+)$", re.I),
+    re.compile(r"find\s+(?:the\s+)?(.+?)\s+(?:website|site)$", re.I),
+    re.compile(r"(?:google|look up|look for)\s+(.+)$", re.I),
+)
+_OPEN = re.compile(r"(?:open|launch|start)\s+(.+)$", re.I)
+_GO_TO = re.compile(r"(?:go to|visit|browse to)\s+(.+)$", re.I)
+_DEVIN = (re.compile(r"\bdevin\b", re.I),
+          re.compile(r"\b(?:conversation|session|thread)\b", re.I))
+_SITE_TAIL = re.compile(r"\s+(?:website|site)$", re.I)
+
+
+def _clean(q):
+    return _SITE_TAIL.sub("", q.strip().rstrip("."))
+
+
+def parse(text):
+    t = text.strip()
+    if any(p.search(t) for p in _DEVIN):
+        return {"kind": "devin", "text": t}
+    for p in _YT:
+        m = p.match(t)
+        if m:
+            return {"kind": "youtube_play", "q": m.group(1).strip().rstrip(".")}
+    for p in _SEARCH:
+        m = p.match(t)
+        if m:
+            return {"kind": "search", "q": _clean(m.group(1))}
+    m = _OPEN.match(t)
+    if m:
+        return {"kind": "open", "thing": m.group(1).strip()}
+    m = _GO_TO.match(t)
+    if m:
+        return {"kind": "go_to", "thing": m.group(1).strip()}
+    return None

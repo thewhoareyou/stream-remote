@@ -1,0 +1,7 @@
+{
+  "name": "net.stream_remote.bridge",
+  "description": "stream-remote controller relay for the :99 Firefox session",
+  "path": "__STREAM_REMOTE_ROOT__/native-host/stream_remote_helper.py",
+  "type": "stdio",
+  "allowed_extensions": ["stream-remote@local.dev"]
+}

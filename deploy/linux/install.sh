@@ -1,0 +1,130 @@
+#!/bin/bash
+# stream-remote Linux install — user-level only, no sudo needed.
+#
+# Two personalities:
+#   --bridge   managed-Firefox media bridge: native-messaging host,
+#              dedicated profile, desktop autostart entry. This is the
+#              Disney+/car rig — deterministic page ops through the
+#              extension, plus the agent tier.
+#   --agent    controller + task agent only: voice phrases escalate to
+#              recipes / the VLM loop over marionette. No extension, no
+#              profile management — you run a Firefox with -marionette
+#              yourself (or none: recipes that need it will say so).
+set -euo pipefail
+REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+PROFILE_DIR="$HOME/.mozilla/stream-remote-profile"
+NMH="$HOME/.mozilla/native-messaging-hosts"
+AUTOSTART="$HOME/.config/autostart"
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+
+ROLE=""
+for a in "$@"; do
+    case "$a" in
+        --bridge) ROLE=bridge ;;
+        --agent)  ROLE=agent ;;
+        *) echo "unknown flag: $a" >&2; exit 2 ;;
+    esac
+done
+if [ -z "$ROLE" ]; then
+    if [ -t 0 ]; then
+        echo "Install this host as:"
+        echo "  1) agent  — controller + task agent (minimal)"
+        echo "  2) bridge — managed-Firefox media bridge (extension + native host)"
+        read -r -p "choice [1]: " c
+        [ "$c" = "2" ] && ROLE=bridge || ROLE=agent
+    else
+        ROLE=agent
+        echo "no tty — defaulting to --agent (rerun with --bridge for the media bridge)"
+    fi
+fi
+echo "personality: $ROLE"
+
+if [ "$ROLE" = bridge ]; then
+    echo "== native messaging manifest =="
+    mkdir -p "$NMH"
+    sed "s|__STREAM_REMOTE_ROOT__|$REPO|" \
+        "$REPO/native-host/net.stream_remote.bridge.json" \
+        > "$NMH/net.stream_remote.bridge.json"
+    chmod +x "$REPO/native-host/stream_remote_helper.py" \
+             "$REPO/deploy/run-controller.sh" "$REPO/deploy/run-firefox.sh"
+    echo "installed -> $NMH/net.stream_remote.bridge.json"
+
+    echo "== dedicated profile dir =="
+    mkdir -p "$PROFILE_DIR"
+    echo "profile dir: $PROFILE_DIR"
+fi
+
+echo "== controller env =="
+FRESH_ENV=0
+if [ ! -f "$REPO/deploy/controller.env" ]; then
+    sed -e "s|__STREAM_REMOTE_ROOT__|$REPO|g" \
+        -e "s|__RUNTIME_DIR__|$RUNTIME_DIR|g" \
+        "$REPO/deploy/controller.env.example" \
+        > "$REPO/deploy/controller.env"
+    chmod 600 "$REPO/deploy/controller.env"
+    FRESH_ENV=1
+    echo "wrote $REPO/deploy/controller.env"
+else
+    echo "controller.env already exists — leaving it"
+fi
+
+echo "== python venv deps =="
+if [ ! -x "$REPO/.venv/bin/python" ]; then
+    echo "no .venv — run: python3 -m venv --without-pip $REPO/.venv &&"
+    echo "  $REPO/.venv/bin/python /tmp/get-pip.py && \\"
+    echo "  $REPO/.venv/bin/pip install -r $REPO/controller/requirements.txt"
+else
+    "$REPO/.venv/bin/pip" install -q -r "$REPO/controller/requirements.txt"
+    echo "deps ok"
+fi
+
+if [ "$ROLE" = bridge ]; then
+    echo "== desktop autostart entry =="
+    mkdir -p "$AUTOSTART"
+    sed "s|__STREAM_REMOTE_ROOT__|$REPO|" \
+        "$REPO/deploy/stream-remote.desktop" \
+        > "$AUTOSTART/stream-remote.desktop"
+    echo "installed -> $AUTOSTART/stream-remote.desktop"
+    echo "     (controller starts with the desktop session that runs"
+    echo "      run-controller.sh — tie it to your session/display setup)"
+fi
+
+echo "== pairing token =="
+"$REPO/deploy/pairing.sh" --linux || true
+
+echo "== LAN TLS (no-tailscale path) =="
+if [ "$FRESH_ENV" = 1 ]; then
+    "$REPO/deploy/tls.sh" --install-env "$REPO/deploy/controller.env" || true
+else
+    "$REPO/deploy/tls.sh" --show || true
+fi
+
+cat <<'NEXT'
+
+== remaining steps ==
+1. Start the controller:  deploy/run-controller.sh
+   (or install a service — deploy/stream-remote-controller.service is a
+   template; systemd --user works for agent hosts)
+2. Expose it to the phone:  tailscale serve --bg --https=<PORT> http://127.0.0.1:8787
+   (or any HTTPS reverse proxy / reachable base URL)
+3. Add the host in the app: label + https endpoint + the token above.
+NEXT
+
+if [ "$ROLE" = bridge ]; then
+    cat <<'NEXT'
+Bridge host also needs:
+4. Launch the managed Firefox profile once and sign into your service:
+       deploy/run-firefox.sh
+5. Load the extension if not auto-installed (about:debugging ->
+   This Firefox -> Load Temporary Add-on -> firefox/manifest.json)
+6. Fill contracts/catalog.json with your series-page URLs.
+NEXT
+else
+    cat <<'NEXT'
+Agent host notes:
+4. The VLM tier needs a Firefox launched with -marionette (port 2828);
+   deterministic recipes that don't need a browser work without it.
+5. Phrase grammar is shared across hosts (agent/intents.py); what the
+   actions can touch is marionette-scoped to that browser window.
+NEXT
+fi

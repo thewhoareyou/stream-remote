@@ -1,0 +1,421 @@
+"""stream-remote controller — FastAPI on 127.0.0.1:8787.
+
+Env:
+  STREAM_REMOTE_SOCK      unix socket path for the native helper (0600)
+  STREAM_REMOTE_SESSION   per-session random marker (required in helper hello)
+  STREAM_REMOTE_TOKEN_HASH  sha256 of the paired phone bearer token
+  STREAM_REMOTE_LEDGER    sqlite path (default ./requests.db)
+  STREAM_REMOTE_CATALOG   catalog.json path (default ../contracts/catalog.json)
+Auth: Tailscale-User-Login header must be non-empty (asserted by Serve in
+front) AND Authorization: Bearer <token> whose sha256 matches.
+"""
+import asyncio
+import hashlib
+import json
+import os
+import re
+import tempfile
+import time
+import uuid
+from datetime import datetime, timezone
+
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from bridge import Bridge
+from ledger import Ledger
+
+SOCK = os.environ.get(
+    "STREAM_REMOTE_SOCK",
+    os.path.join(tempfile.gettempdir(),
+                 f"stream-remote-{os.getuid()}", "bridge.sock"))
+MARKER = os.environ["STREAM_REMOTE_SESSION"]
+TOKEN_HASH = os.environ["STREAM_REMOTE_TOKEN_HASH"]
+LEDGER_PATH = os.environ.get("STREAM_REMOTE_LEDGER", "./requests.db")
+CATALOG_PATH = os.environ.get(
+    "STREAM_REMOTE_CATALOG",
+    os.path.join(os.path.dirname(__file__), "..", "contracts", "catalog.json"))
+
+EXPECTED_UID = os.getuid()
+MAX_BODY = 2048
+FRESH_WINDOW = 10.0   # admit only within 10s of sent_at
+FUTURE_SKEW = 5.0
+
+NAV_OPS = {"watch", "details"}
+VALID_OPS = {"watch", "details", "pause", "resume", "seek",
+             "volume_step", "next_episode", "skip_intro"}
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+ledger = Ledger(LEDGER_PATH)
+bridge = Bridge(marker=MARKER, expected_uid=EXPECTED_UID)
+
+with open(CATALOG_PATH) as _f:
+    CATALOG = json.load(_f)["titles"]
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def _err(status_code, status, code, message):
+    return JSONResponse(status_code=status_code, content={
+        "status": status, "code": code, "message": message})
+
+
+async def auth(req: Request):
+    login = req.headers.get("tailscale-user-login", "")
+    bearer = req.headers.get("authorization", "")
+    token = bearer.removeprefix("Bearer ").strip()
+    digest = hashlib.sha256(token.encode()).hexdigest() if token else ""
+    if not login or not digest or digest != TOKEN_HASH:
+        return None
+    return login
+
+
+@app.middleware("http")
+async def limits(req: Request, call_next):
+    if req.method == "POST" and int(req.headers.get("content-length", 0)) > MAX_BODY:
+        return _err(422, "rejected", "body_too_large", "Request too large.")
+    ct = req.headers.get("content-type", "")
+    if req.method == "POST" and "application/json" not in ct:
+        return _err(422, "rejected", "non_json", "JSON only.")
+    return await call_next(req)
+
+
+@app.get("/v1/state")
+async def state(login=Depends(auth)):
+    if not login:
+        return _err(401, "rejected", "unauthorized", "No valid identity.")
+    return {
+        "status": "ok",
+        "session_ready": True,
+        "browser_connected": bridge.connected,
+        "generation": bridge.generation,
+        "supported_ops": sorted(VALID_OPS),
+        "observed_at": _now().isoformat()}
+
+
+def _validate(body):
+    """Schema-lite validation (unknown fields, ranges, required args)."""
+    if not isinstance(body, dict):
+        return "not an object"
+    allowed = {"id", "sent_at", "op", "title", "seconds", "points"}
+    extra = set(body) - allowed
+    if extra:
+        return f"unknown fields: {sorted(extra)}"
+    rid = body.get("id")
+    if not isinstance(rid, str) or not re.fullmatch(
+            r"[0-9a-fA-F-]{36}", rid or ""):
+        return "id must be a uuid"
+    op = body.get("op")
+    if op not in VALID_OPS:
+        return "unknown op"
+    has_title = "title" in body
+    has_seconds = "seconds" in body
+    has_points = "points" in body
+    if op in ("watch", "details"):
+        if not has_title or body["title"] not in CATALOG:
+            return "title must be an enabled catalog id"
+        if has_seconds or has_points:
+            return "unexpected argument"
+    elif op == "seek":
+        if body.get("seconds") not in (-30, -10, 10, 30):
+            return "seconds must be one of -30,-10,10,30"
+        if has_title or has_points:
+            return "unexpected argument"
+    elif op == "volume_step":
+        if body.get("points") not in (-10, 10):
+            return "points must be -10 or 10"
+        if has_title or has_seconds:
+            return "unexpected argument"
+    else:  # no-arg ops
+        if has_title or has_seconds or has_points:
+            return "unexpected argument"
+    sent = body.get("sent_at")
+    if not isinstance(sent, str):
+        return "sent_at missing"
+    try:
+        t = datetime.fromisoformat(sent.replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return "sent_at unparsable"
+    if not (-FUTURE_SKEW <= time.time() - t <= FRESH_WINDOW):
+        return "stale request"
+    return None
+
+
+_busy = asyncio.Lock()
+
+
+async def _launch_browser():
+    # Ask the launch owner to start the managed Firefox. start-firefox.sh
+    # dedupes and detaches; we only wait for the helper to register.
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "..", "deploy", "start-firefox.sh")
+    try:
+        await asyncio.create_subprocess_exec(
+            script,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+            start_new_session=True)
+        return True
+    except Exception as e:
+        print(f"[launch] failed: {e}", flush=True)
+        return False
+
+
+@app.post("/v1/commands")
+async def commands(req: Request, login=Depends(auth)):
+    if not login:
+        return _err(401, "rejected", "unauthorized", "No valid identity.")
+    try:
+        body = await req.json()
+    except Exception:
+        return _err(422, "rejected", "bad_json", "Body must be JSON.")
+
+    problem = _validate(body)
+    if problem:
+        return _err(422, "rejected", "invalid", problem)
+
+    # Ledger: replay/ID-conflict semantics
+    res = ledger.reserve(body["id"], body)
+    if res == "conflict":
+        return _err(409, "rejected", "id_conflict",
+                    "Request id already used with different content.")
+    if res == "duplicate":
+        stored = ledger.lookup(body["id"])
+        return JSONResponse(status_code=200, content={
+            "id": body["id"], "status": stored["status"],
+            "code": stored["code"], "message": stored["message"],
+            "observed": stored["observed"] or {}})
+
+    if not bridge.connected:
+        # Only navigation ops may launch the managed browser (spec section 4).
+        if body["op"] in NAV_OPS:
+            await _launch_browser()
+            for _ in range(30):            # wait briefly for registration
+                if bridge.connected:
+                    break
+                await asyncio.sleep(0.5)
+        if not bridge.connected:
+            ledger.finish(body["id"], "unavailable", "browser_unavailable",
+                          "Firefox is not connected to the controller.", {})
+            return _err(503, "unavailable", "browser_unavailable",
+                        "Firefox is not connected to the controller.")
+
+    if _busy.locked():
+        return _err(409, "rejected", "busy",
+                    "Another command is in flight.")
+
+    # Resolve catalog title -> URL/identity on the XPS; the phone never
+    # supplies URLs. Extension receives the resolved target only.
+    payload = dict(body)
+    if body["op"] in NAV_OPS:
+        entry = CATALOG.get(body["title"], {})
+        url = entry.get("series_url", "")
+        if not url or url.startswith("FILL_IN"):
+            ledger.finish(body["id"], "unavailable", "catalog_unset",
+                          f"No saved series page for {body['title']} yet.", {})
+            return _err(503, "unavailable", "catalog_unset",
+                        f"No saved series page for {body['title']} yet.")
+        payload["title_url"] = url
+        payload["expected_identity"] = entry.get("expected_identity", "")
+
+    deadline = 25.0 if body["op"] in NAV_OPS else 4.0
+    async with _busy:
+        result = await bridge.command(body["id"], payload, deadline)
+    status = result.get("status", "unknown")
+    ledger.finish(body["id"], status, result.get("code"),
+                  result.get("message"), result.get("observed"))
+    return JSONResponse(status_code=200, content={
+        "id": body["id"], "status": status, "code": result.get("code"),
+        "message": result.get("message"), "observed": result.get("observed") or {}})
+
+
+@app.post("/v1/utterances")
+async def utterances(req: Request, login=Depends(auth)):
+    """Record a recognized voice phrase (matched or missed) so the phrase
+    table can evolve toward what users actually say."""
+    if not login:
+        return _err(401, "rejected", "unauthorized", "No valid identity.")
+    try:
+        body = await req.json()
+    except Exception:
+        return _err(422, "rejected", "bad_json", "Body must be JSON.")
+    text = body.get("text")
+    matched = body.get("matched")
+    if not isinstance(text, str) or not text.strip() or len(text) > 300:
+        return _err(422, "rejected", "invalid", "text must be <=300 chars.")
+    if not isinstance(matched, bool):
+        return _err(422, "rejected", "invalid", "matched must be a bool.")
+    op = body.get("op")
+    ledger.log_utterance(login, text.strip(), matched,
+                         op if isinstance(op, str) else None)
+    return {"status": "ok"}
+
+
+@app.get("/v1/utterances")
+async def list_utterances(login=Depends(auth)):
+    if not login:
+        return _err(401, "rejected", "unauthorized", "No valid identity.")
+    return {"status": "ok", "utterances": ledger.recent_utterances()}
+
+
+_task_busy = asyncio.Lock()
+
+# Arm window: /v1/task only runs while the phone has recently proven
+# it's in front of someone — the app POSTs /v1/arm on resume and
+# heartbeats while foregrounded. In-memory only: restart = disarmed.
+ARM_WINDOW_S = 120
+_armed_until = 0.0
+
+
+@app.post("/v1/arm")
+async def arm(login=Depends(auth)):
+    global _armed_until
+    if not login:
+        return _err(401, "rejected", "unauthorized", "No valid identity.")
+    _armed_until = time.time() + ARM_WINDOW_S
+    return {"status": "ok", "armed_until": _armed_until}
+
+
+@app.post("/v1/task")
+async def task(req: Request, login=Depends(auth)):
+    """Freeform task: utterances that miss the phrase table get run by
+    the local agent loop (marionette + pointer model on the Mac)."""
+    if not login:
+        return _err(401, "rejected", "unauthorized", "No valid identity.")
+    try:
+        body = await req.json()
+    except Exception:
+        return _err(422, "rejected", "bad_json", "Body must be JSON.")
+    text = body.get("text")
+    if not isinstance(text, str) or not text.strip() or len(text) > 300:
+        return _err(422, "rejected", "invalid", "text must be <=300 chars.")
+    if time.time() > _armed_until:
+        return _err(423, "rejected", "disarmed",
+                    "Agent disarmed — open the app (armed for "
+                    f"{ARM_WINDOW_S}s).")
+    if _task_busy.locked():
+        return _err(409, "rejected", "busy", "A task is already running.")
+
+    script = os.environ.get(
+        "STREAM_REMOTE_AGENT",
+        os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                     "..", "agent", "agent.py"))
+    async with _task_busy:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "python3", script, text.strip(),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL)
+            out, _ = await asyncio.wait_for(proc.communicate(), 130)
+            result = json.loads(out.decode().strip().splitlines()[-1])
+        except Exception as e:
+            result = {"status": "unknown", "code": "agent_error",
+                      "message": str(e)}
+    return JSONResponse(status_code=200, content={
+        "status": result.get("status", "unknown"),
+        "code": result.get("code", ""),
+        "message": result.get("message", "")})
+
+
+PERMS_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "..", "agent", "macos_perms.py")
+
+
+def _macos_backend():
+    agent = os.environ.get("STREAM_REMOTE_AGENT", "")
+    return agent.endswith("macos_agent.py") and os.path.exists(PERMS_SCRIPT)
+
+
+@app.get("/v1/permissions")
+async def permissions(login=Depends(auth)):
+    """Functional privacy-grant probes (macOS backend only)."""
+    if not login:
+        return _err(401, "rejected", "unauthorized", "No valid identity.")
+    if not _macos_backend():
+        return _err(501, "rejected", "unsupported",
+                    "No permission probe on this host.")
+    proc = await asyncio.create_subprocess_exec(
+        "python3", PERMS_SCRIPT, "--check",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL)
+    out, _ = await asyncio.wait_for(proc.communicate(), 30)
+    return JSONResponse(json.loads(out.decode()))
+
+
+@app.post("/v1/permissions/request")
+async def permissions_request(login=Depends(auth)):
+    """Asks the helper to pop the native macOS grant dialogs for
+    whichever grant it's still missing."""
+    if not login:
+        return _err(401, "rejected", "unauthorized", "No valid identity.")
+    if not _macos_backend():
+        return _err(501, "rejected", "unsupported",
+                    "No permission probe on this host.")
+    proc = await asyncio.create_subprocess_exec(
+        "python3", PERMS_SCRIPT, "--request",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL)
+    out, _ = await asyncio.wait_for(proc.communicate(), 30)
+    return JSONResponse(json.loads(out.decode()))
+
+
+@app.post("/v1/helper/install")
+async def helper_install(login=Depends(auth)):
+    """Builds + bootstraps streamremote-helper (swift compile, ad-hoc
+    sign, LaunchAgent). First-time setup only."""
+    if not login:
+        return _err(401, "rejected", "unauthorized", "No valid identity.")
+    if not _macos_backend():
+        return _err(501, "rejected", "unsupported",
+                    "No helper on this host.")
+    proc = await asyncio.create_subprocess_exec(
+        "python3", PERMS_SCRIPT, "--install",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL)
+    out, _ = await asyncio.wait_for(proc.communicate(), 310)
+    return JSONResponse(json.loads(out.decode()))
+
+
+@app.get("/v1/task/progress")
+async def task_progress(login=Depends(auth)):
+    if not login:
+        return _err(401, "rejected", "unauthorized", "No valid identity.")
+    p = os.path.join(
+        os.environ.get("XDG_RUNTIME_DIR")
+        or os.path.join(tempfile.gettempdir(),
+                        f"stream-remote-{os.getuid()}"),
+        "agent-progress")
+    try:
+        with open(p) as f:
+            return json.loads(f.read())
+    except OSError:
+        return {"line": "", "ts": 0}
+
+
+@app.get("/v1/commands/{request_id}")
+async def command_status(request_id: str, login=Depends(auth)):
+    if not login:
+        return _err(401, "rejected", "unauthorized", "No valid identity.")
+    stored = ledger.lookup(request_id)
+    if not stored:
+        return _err(404, "rejected", "not_found", "Unknown request id.")
+    code = 202 if stored["status"] == "pending" else 200
+    return JSONResponse(status_code=code, content={
+        "id": request_id, "status": stored["status"],
+        "code": stored["code"], "message": stored["message"],
+        "observed": stored["observed"] or {}})
+
+
+@app.on_event("startup")
+async def _startup():
+    os.makedirs(os.path.dirname(SOCK), exist_ok=True)
+    os.chmod(os.path.dirname(SOCK), 0o700)
+    asyncio.create_task(serve_task())
+
+
+async def serve_task():
+    from bridge import serve
+    await serve(SOCK, bridge)

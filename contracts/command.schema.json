@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "stream-remote command request",
+  "type": "object",
+  "required": ["id", "sent_at", "op"],
+  "additionalProperties": false,
+  "properties": {
+    "id": { "type": "string", "format": "uuid", "maxLength": 36 },
+    "sent_at": { "type": "string", "format": "date-time", "maxLength": 32 },
+    "op": {
+      "type": "string",
+      "enum": ["watch", "details", "pause", "resume", "seek",
+               "volume_step", "next_episode", "skip_intro"]
+    },
+    "title": {
+      "type": "string",
+      "description": "catalog title id — only valid for watch/details",
+      "enum": ["bluey"]
+    },
+    "seconds": {
+      "type": "integer",
+      "enum": [-30, -10, 10, 30],
+      "description": "only valid for seek"
+    },
+    "points": {
+      "type": "integer",
+      "enum": [-10, 10],
+      "description": "only valid for volume_step"
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "op": { "enum": ["watch", "details"] } } },
+      "then": { "required": ["title"], "not": { "anyOf": [
+        { "required": ["seconds"] }, { "required": ["points"] } ] } }
+    },
+    {
+      "if": { "properties": { "op": { "const": "seek" } } },
+      "then": { "required": ["seconds"], "not": { "anyOf": [
+        { "required": ["title"] }, { "required": ["points"] } ] } }
+    },
+    {
+      "if": { "properties": { "op": { "const": "volume_step" } } },
+      "then": { "required": ["points"], "not": { "anyOf": [
+        { "required": ["title"] }, { "required": ["seconds"] } ] } }
+    },
+    {
+      "if": { "properties": { "op": { "enum": ["pause", "resume",
+              "next_episode", "skip_intro"] } } },
+      "then": { "not": { "anyOf": [
+        { "required": ["title"] }, { "required": ["seconds"] },
+        { "required": ["points"] } ] } }
+    }
+  ]
+}

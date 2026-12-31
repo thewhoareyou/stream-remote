@@ -1,0 +1,490 @@
+package com.michael.streamremote
+
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
+import android.graphics.drawable.Icon
+import android.os.CancellationSignal
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.EditText
+import android.app.AlertDialog
+import android.widget.Spinner
+import android.widget.TextView
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
+import javax.net.ssl.SSLException
+
+/**
+ * Button remote + pairing screen. First run: enter endpoint + token.
+ * Paired: big buttons send the same validated ops the voice path uses.
+ */
+class MainActivity : Activity() {
+
+    companion object { const val BUILD = "0.7.2" }
+
+    private val executor = Executors.newSingleThreadExecutor()
+    // Arm beats must not queue behind long blocking calls (helper
+    // install can take minutes) — separate pool keeps them timely.
+    private val netExec = Executors.newCachedThreadPool()
+    private val handler = Handler(Looper.getMainLooper())
+    private lateinit var pairingView: View
+    private lateinit var remoteView: View
+    private lateinit var hostsView: View
+    private lateinit var hostsList: android.widget.LinearLayout
+    private lateinit var navbar: View
+    private lateinit var lockView: View
+    private lateinit var lastResult: TextView
+    private var settingPin = false
+
+    /** Presence heartbeat: arms every paired host's task tier while the
+     *  app is in front. Stops on pause — 2 minutes later the hosts
+     *  disarm on their own. */
+    private val armBeat = object : Runnable {
+        override fun run() {
+            netExec.execute {
+                PairingStore.hosts(this@MainActivity).forEach { h ->
+                    runCatching { RemoteClient.arm(this@MainActivity, h) }
+                }
+            }
+            handler.postDelayed(this, 45_000)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+        pairingView = findViewById(R.id.pairing)
+        remoteView = findViewById(R.id.remote)
+        hostsView = findViewById(R.id.hosts)
+        hostsList = findViewById(R.id.hosts_list)
+        navbar = findViewById(R.id.navbar)
+        lockView = findViewById(R.id.lock)
+        lastResult = findViewById(R.id.last_result)
+
+        findViewById<Button>(R.id.nav_remote).setOnClickListener {
+            if (PairingStore.isPaired(this)) showRemote() }
+        findViewById<Button>(R.id.nav_listen).setOnClickListener {
+            startActivity(Intent(this, VoiceActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)) }
+        findViewById<Button>(R.id.nav_hosts).setOnClickListener {
+            if (PairingStore.isPaired(this)) showHosts() }
+
+        findViewById<Button>(R.id.btn_pair_save).setOnClickListener { savePairing() }
+        findViewById<Button>(R.id.btn_bluey).setOnClickListener {
+            send(PhraseTable.Parsed("watch", title = "bluey")) }
+        findViewById<Button>(R.id.btn_pause).setOnClickListener {
+            send(PhraseTable.Parsed("pause")) }
+        findViewById<Button>(R.id.btn_resume).setOnClickListener {
+            send(PhraseTable.Parsed("resume")) }
+        findViewById<Button>(R.id.btn_mic).setOnClickListener {
+            startActivity(Intent(this, VoiceActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)) }
+        findViewById<Button>(R.id.btn_pin).setOnClickListener { pinShortcut() }
+        findViewById<Button>(R.id.btn_perms).setOnClickListener {
+            requestPerms() }
+        findViewById<Button>(R.id.btn_addhost).setOnClickListener {
+            showPairing() }
+        findViewById<Button>(R.id.btn_setpin).setOnClickListener {
+            settingPin = true; showLock() }
+        findViewById<Button>(R.id.btn_locknow).setOnClickListener {
+            // Expire the window immediately — verify the gate (and the
+            // fingerprint prompt) without waiting 5 minutes.
+            LockStore.relock(this)
+            settingPin = false
+            showLock()
+        }
+        findViewById<Button>(R.id.btn_unlock).setOnClickListener { tryUnlock() }
+
+        if (LockStore.hasPin(this) && !LockStore.unlocked(this)) {
+            showLock()
+        } else if (PairingStore.isPaired(this)) {
+            if (intent.getStringExtra("tab") == "hosts") showHosts()
+            else showRemote()
+        } else {
+            showPairing()
+        }
+
+        // Surface the last crash for field debugging
+        val crash = java.io.File(filesDir, "crash.log")
+        if (crash.exists()) {
+            lastResult.text = "Last crash:\n" +
+                crash.readText().lines().take(8).joinToString("\n")
+            crash.delete()
+        }
+    }
+
+    private fun showPairing() {
+        pairingView.visibility = View.VISIBLE
+        remoteView.visibility = View.GONE
+        hostsView.visibility = View.GONE
+        navbar.visibility = View.GONE
+        lockView.visibility = View.GONE
+    }
+
+    private fun showRemote() {
+        pairingView.visibility = View.GONE
+        remoteView.visibility = View.VISIBLE
+        hostsView.visibility = View.GONE
+        navbar.visibility = View.VISIBLE
+        lockView.visibility = View.GONE
+        refreshHosts()
+    }
+
+    private fun showHosts() {
+        pairingView.visibility = View.GONE
+        remoteView.visibility = View.GONE
+        hostsView.visibility = View.VISIBLE
+        navbar.visibility = View.VISIBLE
+        lockView.visibility = View.GONE
+        buildHosts()
+    }
+
+    /** Hosts screen: one row per paired host — label + endpoint +
+     *  cert-pin badge, with Use (make active) and Remove buttons. */
+    private fun buildHosts() {
+        hostsList.removeAllViews()
+        val active = PairingStore.activeHost(this)?.label
+        PairingStore.hosts(this).forEach { h ->
+            val row = android.widget.LinearLayout(this).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                setPadding(0, 8, 0, 8)
+            }
+            row.addView(TextView(this).apply {
+                text = buildString {
+                    append(h.label)
+                    if (h.label == active) append("  (active)")
+                    append("\n").append(h.endpoint)
+                    if (h.certPin != null) append("\ncert pinned")
+                }
+                textSize = 15f
+            })
+            val btns = android.widget.LinearLayout(this).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL }
+            if (h.label != active) {
+                btns.addView(Button(this).apply {
+                    text = "Use"
+                    setOnClickListener {
+                        PairingStore.setActive(this@MainActivity, h.label)
+                        buildHosts()
+                        lastResult.text = "Host: ${h.label}"
+                    }
+                })
+            }
+            btns.addView(Button(this).apply {
+                text = "Remove"
+                setOnClickListener {
+                    PairingStore.remove(this@MainActivity, h.label)
+                    if (PairingStore.isPaired(this@MainActivity)) buildHosts()
+                    else showPairing()
+                }
+            })
+            row.addView(btns)
+            hostsList.addView(row)
+        }
+    }
+
+    private fun showLock() {
+        pairingView.visibility = View.GONE
+        remoteView.visibility = View.GONE
+        hostsView.visibility = View.GONE
+        navbar.visibility = View.GONE
+        lockView.visibility = View.VISIBLE
+        findViewById<TextView>(R.id.lock_title).text =
+            if (settingPin) "Choose an app PIN" else "App PIN"
+        findViewById<Button>(R.id.btn_unlock).text =
+            if (settingPin) "Set PIN" else "Unlock"
+        findViewById<EditText>(R.id.lock_pin).text.clear()
+        findViewById<TextView>(R.id.lock_status).text =
+            if (settingPin) ""
+            else "fingerprint can unlock instead — prompting…"
+        if (!settingPin) {
+            // authenticate() needs a resumed activity — calling it
+            // during onCreate (cold start) is silently dropped. Post
+            // past onResume so the window is focused.
+            handler.postDelayed({ promptBiometric() }, 250)
+        }
+    }
+
+    /** Fingerprint as an alternative to the PIN — same unlock gate,
+     *  whichever succeeds first. Framework API (deprecated since 30
+     *  but supported on 31+); androidx.biometric would need a
+     *  FragmentActivity + deps this minimal app doesn't carry. */
+    private fun promptBiometric() {
+        val st = findViewById<TextView>(R.id.lock_status)
+        if (!packageManager.hasSystemFeature(
+                PackageManager.FEATURE_FINGERPRINT)) {
+            st.text = "No fingerprint sensor — enter PIN"
+            return
+        }
+        @Suppress("DEPRECATION")
+        val bp = android.hardware.biometrics.BiometricPrompt.Builder(this)
+            .setTitle("Stream Remote")
+            .setSubtitle("Fingerprint or enter PIN")
+            // API 30+ default includes DEVICE_CREDENTIAL, which can't
+            // combine with a negative button — authenticate() throws.
+            .setAllowedAuthenticators(
+                android.hardware.biometrics.BiometricManager
+                    .Authenticators.BIOMETRIC_WEAK)
+            .setNegativeButton("Use PIN", mainExecutor) { _, _ -> }
+            .build()
+        try {
+            @Suppress("DEPRECATION")
+            bp.authenticate(CancellationSignal(), mainExecutor,
+                object : android.hardware.biometrics.BiometricPrompt
+                    .AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(
+                        result: android.hardware.biometrics.BiometricPrompt
+                            .AuthenticationResult) {
+                        LockStore.markUnlocked(this@MainActivity)
+                        if (PairingStore.isPaired(this@MainActivity))
+                            showRemote() else showPairing()
+                    }
+                    override fun onAuthenticationError(
+                        errorCode: Int, errString: CharSequence) {
+                        // e.g. ERROR_NO_BIOMETRICS when nothing's
+                        // enrolled — surface it instead of failing quiet
+                        if (errorCode != android.hardware.biometrics
+                                .BiometricPrompt.BIOMETRIC_ERROR_CANCELED)
+                            st.text = "Fingerprint: $errString"
+                    }
+                })
+        } catch (e: Exception) {
+            st.text = "Fingerprint unavailable: " +
+                (e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    private fun tryUnlock() {
+        val pin = findViewById<EditText>(R.id.lock_pin)
+            .text.toString().trim()
+        val st = findViewById<TextView>(R.id.lock_status)
+        when {
+            pin.length < 4 -> st.text = "4+ digits"
+            settingPin -> {
+                LockStore.setPin(this, pin)
+                settingPin = false
+                showRemote()
+                lastResult.text =
+                    "PIN set — locks on cold start or after 5 min away"
+            }
+            LockStore.check(this, pin) -> {
+                LockStore.markUnlocked(this)
+                if (PairingStore.isPaired(this)) showRemote()
+                else showPairing()
+            }
+            else -> st.text = "Wrong PIN"
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getStringExtra("tab") == "hosts" &&
+                PairingStore.isPaired(this) && LockStore.unlocked(this))
+            showHosts()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Re-check on warm resume too: the process can outlive the
+        // 5-minute window, and onCreate doesn't re-run in that case.
+        if (LockStore.hasPin(this) && !LockStore.unlocked(this)) {
+            settingPin = false
+            showLock()
+            return
+        }
+        if (LockStore.unlocked(this)) handler.post(armBeat)
+        if (hostsView.visibility == View.VISIBLE) buildHosts()
+    }
+
+    override fun onPause() {
+        handler.removeCallbacks(armBeat)
+        super.onPause()
+    }
+
+    private var selectingHost = false
+
+    private fun refreshHosts() {
+        val hs = PairingStore.hosts(this)
+        findViewById<TextView>(R.id.version_line).text =
+            "v$BUILD · host: ${PairingStore.activeHost(this)?.label ?: "-"}"
+        val spinner = findViewById<Spinner>(R.id.host_spinner)
+        spinner.adapter = ArrayAdapter(this,
+            android.R.layout.simple_spinner_dropdown_item,
+            hs.map { it.label })
+        selectingHost = true
+        spinner.setSelection(
+            hs.indexOfFirst { it.label == PairingStore.activeHost(this)?.label }
+                .coerceAtLeast(0))
+        spinner.onItemSelectedListener =
+            object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(
+                    p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    if (selectingHost) { selectingHost = false; return }
+                    PairingStore.setActive(this@MainActivity, hs[pos].label)
+                    findViewById<TextView>(R.id.version_line).text =
+                        "v$BUILD · host: ${hs[pos].label}"
+                    lastResult.text = "Host: ${hs[pos].label}"
+                    checkPerms()
+                }
+                override fun onNothingSelected(p: AdapterView<*>?) {}
+            }
+        selectingHost = false
+        checkPerms()
+    }
+
+    private var helperMissing = false
+
+    private fun checkPerms() {
+        val btn = findViewById<Button>(R.id.btn_perms)
+        btn.visibility = View.GONE
+        executor.execute {
+            val p = runCatching { RemoteClient.permissions(this) }.getOrNull()
+            runOnUiThread {
+                if (p == null) return@runOnUiThread
+                helperMissing = !p.optBoolean("helper_installed", false)
+                if (helperMissing) {
+                    btn.text = "Install Mac helper"
+                    btn.visibility = View.VISIBLE
+                    return@runOnUiThread
+                }
+                val missing = listOf("screen_recording", "accessibility")
+                    .filter { !p.optBoolean(it, false) }
+                if (missing.isEmpty()) {
+                    btn.visibility = View.GONE
+                } else {
+                    btn.text = "Grant needed: " + missing.joinToString(", ")
+                        .replace('_', ' ')
+                    btn.visibility = View.VISIBLE
+                }
+            }
+        }
+    }
+
+    private fun requestPerms() {
+        lastResult.text =
+            if (helperMissing) "Building + installing helper…"
+            else "Requesting…"
+        executor.execute {
+            val msg = if (helperMissing)
+                RemoteClient.installHelper(this)
+            else RemoteClient.requestPermissions(this)
+            runOnUiThread {
+                lastResult.text = msg ?: "No permission request on this host"
+                handler.postDelayed({ checkPerms() },
+                    if (helperMissing) 5_000 else 15_000)
+            }
+        }
+    }
+
+    private fun savePairing() {
+        val label = findViewById<EditText>(R.id.pair_label)
+            .text.toString().trim()
+        val endpoint = findViewById<EditText>(R.id.pair_endpoint)
+            .text.toString().trim()
+        val token = findViewById<EditText>(R.id.pair_token).text.toString().trim()
+        if (!endpoint.startsWith("https://") || token.isEmpty()) {
+            findViewById<TextView>(R.id.pair_status).text =
+                "Need https:// endpoint and token"
+            return
+        }
+        findViewById<TextView>(R.id.pair_status).text = "Checking endpoint…"
+        netExec.execute {
+            // Probe once: a CA-valid cert just works; an SSL failure on a
+            // self-signed LAN host offers to pin the presented cert (TOFU).
+            var pin: String? = null
+            var reachable = true
+            try {
+                (URL("$endpoint/v1/arm").openConnection()
+                        as HttpURLConnection).apply {
+                    connectTimeout = 5_000; readTimeout = 5_000
+                }.responseCode
+            } catch (e: SSLException) {
+                pin = RemoteClient.serverCertFingerprint(endpoint)
+                reachable = pin != null
+            } catch (e: Exception) {
+                reachable = false
+            }
+            val p = pin
+            runOnUiThread {
+                when {
+                    p != null -> confirmPin(label, endpoint, token, p)
+                    else -> {
+                        PairingStore.save(this, label, endpoint, token)
+                        showRemote()
+                        lastResult.text = "Paired: ${label.ifEmpty { "host" }}" +
+                            if (reachable) "" else " (host unreachable)"
+                    }
+                }
+            }
+        }
+    }
+
+    private fun confirmPin(label: String, endpoint: String,
+                           token: String, pin: String) {
+        AlertDialog.Builder(this)
+            .setTitle("Self-signed certificate")
+            .setMessage("The host presented a self-signed certificate.\n\n" +
+                "SHA-256:\n$pin\n\nCompare with `deploy/tls.sh --show` on " +
+                "the host, then trust to pin it — future connections " +
+                "accept only this cert.")
+            .setPositiveButton("Trust & pair") { _, _ ->
+                PairingStore.save(this, label, endpoint, token, pin)
+                showRemote()
+                lastResult.text =
+                    "Paired (cert pinned): ${label.ifEmpty { "host" }}"
+            }
+            .setNegativeButton("Cancel") { _, _ ->
+                findViewById<TextView>(R.id.pair_status).text =
+                    "Pairing cancelled — certificate not trusted"
+            }
+            .show()
+    }
+
+    private fun send(p: PhraseTable.Parsed) {
+        lastResult.text = "Sending…"
+        executor.execute {
+            val reply = RemoteClient.command(this, p)
+            runOnUiThread {
+                lastResult.text = when (reply) {
+                    is RemoteClient.Reply.Done ->
+                        reply.outcome.message.ifEmpty {
+                            "${reply.outcome.status}: ${reply.outcome.code}" }
+                    is RemoteClient.Reply.AuthFailed ->
+                        "Pairing rejected — re-pair on the host"
+                    RemoteClient.Reply.Offline -> getString(R.string.offline)
+                }
+            }
+        }
+    }
+
+    private fun pinShortcut() {
+        val sm = getSystemService(ShortcutManager::class.java) ?: return
+        if (!sm.isRequestPinShortcutSupported) {
+            lastResult.text = "Launcher can't pin shortcuts"
+            return
+        }
+        val info = ShortcutInfo.Builder(this, "listen")
+            .setShortLabel(getString(R.string.sc_listen))
+            .setIcon(Icon.createWithResource(this, R.mipmap.ic_launcher))
+            .setIntent(Intent(this, VoiceActivity::class.java)
+                .setAction(Intent.ACTION_VIEW))
+            .build()
+        sm.requestPinShortcut(info, null)
+        lastResult.text = "Check your home screen"
+    }
+
+    override fun onDestroy() {
+        executor.shutdown()
+        netExec.shutdown()
+        super.onDestroy()
+    }
+}

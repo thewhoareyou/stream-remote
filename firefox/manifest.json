@@ -1,0 +1,30 @@
+{
+  "manifest_version": 2,
+  "name": "Stream Remote",
+  "version": "0.1.0",
+  "description": "Voice remote bridge for the :99 Disney+ streaming session",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "stream-remote@local.dev",
+      "strict_min_version": "120.0"
+    }
+  },
+  "permissions": [
+    "nativeMessaging",
+    "storage",
+    "tabs",
+    "https://www.disneyplus.com/*"
+  ],
+  "background": {
+    "scripts": ["background.js"],
+    "persistent": true
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.disneyplus.com/*"],
+      "js": ["content/adapter.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ]
+}

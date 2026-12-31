@@ -361,7 +361,21 @@ def shot_b64():
             "capture failed — Screen Recording grant missing for "
             "streamremote-helper" if r.get("err") ==
             "no_screen_recording" else f"helper: {r.get('err')}")
-    return r["png"]
+    # The pointer model only needs to point — a narrower frame means
+    # proportionally fewer vision tokens and faster prompt eval.
+    # Normalized 0-1000 coords still map to the real display.
+    try:
+        import io as _io
+        from PIL import Image
+        im = Image.open(_io.BytesIO(base64.b64decode(r["png"])))
+        if im.width > 960:
+            im = im.resize((960, round(im.height * 960 / im.width)),
+                           Image.LANCZOS)
+        buf = _io.BytesIO()
+        im.convert("RGB").save(buf, format="JPEG", quality=85)
+        return base64.b64encode(buf.getvalue()).decode()
+    except Exception:
+        return r["png"]
 
 
 def _helper(req):

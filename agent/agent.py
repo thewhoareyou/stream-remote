@@ -169,8 +169,24 @@ class Marionette:
         self.cmd("WebDriver:Navigate", {"url": url})
 
     def shot_b64(self):
-        return self.cmd("WebDriver:TakeScreenshot",
+        shot = self.cmd("WebDriver:TakeScreenshot",
                         {"full": False}).get("value", "")
+        # The pointer model only needs to point — a narrower frame means
+        # proportionally fewer vision tokens and faster prompt eval.
+        # Normalized 0-1000 coords still map to the real viewport.
+        try:
+            import io as _io
+            from PIL import Image
+            im = Image.open(_io.BytesIO(base64.b64decode(shot)))
+            if im.width > 960:
+                im = im.resize(
+                    (960, round(im.height * 960 / im.width)),
+                    Image.LANCZOS)
+            buf = _io.BytesIO()
+            im.convert("RGB").save(buf, format="JPEG", quality=85)
+            return base64.b64encode(buf.getvalue()).decode()
+        except Exception:
+            return shot
 
     def eval(self, script, timeout_ms=15000):
         r = self.cmd("WebDriver:ExecuteAsyncScript", {

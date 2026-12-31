@@ -73,10 +73,10 @@ def parse(text):
         return {"kind": "devin", "text": t}
     m = _OPEN.match(t)
     if m:
-        return {"kind": "open", "thing": m.group(1).strip()}
+        return {"kind": "open", "thing": _clean(m.group(1))}
     m = _GO_TO.match(t)
     if m:
-        return {"kind": "go_to", "thing": m.group(1).strip()}
+        return {"kind": "go_to", "thing": _clean(m.group(1))}
     return None
 
 
@@ -188,14 +188,14 @@ def site_url(name):
     table, an explicit domain, or the multiword slug guess
     ("quest diagnostics" -> questdiagnostics.com). None when nothing
     applies — a bare unknown word must not become a navigation."""
-    site = name.lower().strip().rstrip(".")
+    site = re.sub(r"^(?:the|a|an)\s+", "",
+                  name.lower().strip().rstrip("."))
     if site in SITES:
         return SITES[site]
     if re.fullmatch(r"[\w.-]+\.(com|net|org|io|dev|tv|app|ai|co|me)",
                     site):
         return f"https://{site}/"
-    slug = re.sub(r"[^a-z0-9]", "",
-                  re.sub(r"^(?:the|a|an)\s+", "", site))
+    slug = re.sub(r"[^a-z0-9]", "", site)
     if 4 <= len(slug) <= 30 and " " in site:
         return f"https://{slug}.com/"
     return None

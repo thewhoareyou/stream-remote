@@ -350,8 +350,15 @@ def _png_size(b64):
     return {"w": w, "h": h}
 
 
+_SHOT_SIZE = {"w": 1440, "h": 900}
+
+
 def shot_b64():
-    """Screenshot as base64 PNG via the helper broker."""
+    """Screenshot as base64 via the helper broker, downscaled for the
+    pointer model when Pillow is available. _SHOT_SIZE always records
+    the real display size — clicks stay in that coordinate space even
+    though the model sees a smaller JPEG."""
+    global _SHOT_SIZE
     if not macos_helper.ensure():
         raise RuntimeError("helper not running — "
                            "deploy/macos/install-helper.sh")
@@ -361,6 +368,7 @@ def shot_b64():
             "capture failed — Screen Recording grant missing for "
             "streamremote-helper" if r.get("err") ==
             "no_screen_recording" else f"helper: {r.get('err')}")
+    _SHOT_SIZE = _png_size(r["png"])
     # The pointer model only needs to point — a narrower frame means
     # proportionally fewer vision tokens and faster prompt eval.
     # Normalized 0-1000 coords still map to the real display.
@@ -450,7 +458,7 @@ def vlm_task(goal):
                             "message": "Ran out of time mid-task."})
         try:
             shot = shot_b64()
-            size = _png_size(shot)
+            size = _SHOT_SIZE
         except Exception as e:
             return _finish({"status": "unknown", "code": "shot_failed",
                             "message": f"Screenshot failed: {e}"})

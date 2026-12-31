@@ -373,7 +373,7 @@ def vlm_task(m, goal):
     start = time.time()
     spend = _SPEND
     spend.update({"shot": 0.0, "model": 0.0, "act": 0.0, "verify": 0.0})
-    next_shot = next_shot_url = None
+    next_shot = next_shot_url = next_shot_t = None
     for step in range(MAX_STEPS):
         if time.time() - start > STEP_TIMEOUT:
             return _finish({"status": "unknown", "code": "timeout",
@@ -381,14 +381,17 @@ def vlm_task(m, goal):
         t0 = time.time()
         try:
             cur_url = m.url()
-            if next_shot is not None and cur_url == next_shot_url:
+            fresh = (next_shot is not None
+                     and cur_url == next_shot_url
+                     and time.time() - next_shot_t < 4.0)
+            if fresh:
                 shot = next_shot
             else:
                 shot = m.shot_b64()
         except Exception as e:
             return _finish({"status": "unknown", "code": "shot_failed",
                             "message": f"Screenshot failed: {e}"})
-        next_shot = next_shot_url = None
+        next_shot = next_shot_url = next_shot_t = None
         t_shot = time.time()
         spend["shot"] += t_shot - t0
         msg = [{"role": "system", "content": SYS},
@@ -458,6 +461,8 @@ def vlm_task(m, goal):
             tv = time.time()
             try:
                 shot2 = m.shot_b64()
+                shot2_url = m.url()
+                shot2_t = time.time()
                 v = ollama_chat([
                     {"role": "system", "content": VERIFY_SYS},
                     {"role": "user",
@@ -470,8 +475,11 @@ def vlm_task(m, goal):
                              "ms": {"verify": round(
                                  (time.time() - tv) * 1000)}})
                 # The just-verified frame is still current — reuse it as
-                # the next step's shot (guarded by URL unchanged above).
-                next_shot, next_shot_url = shot2, m.url()
+                # the next step's shot. Identity is recorded at capture
+                # time: a navigation completing during the verify call
+                # would otherwise pair a new URL with an old frame.
+                next_shot, next_shot_url, next_shot_t = (
+                    shot2, shot2_url, shot2_t)
                 if vv.get("done"):
                     return _finish({"status": "ok", "code": "task_done",
                                     "message": str(vv.get("message")

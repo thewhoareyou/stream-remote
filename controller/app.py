@@ -15,7 +15,9 @@ import hashlib
 import json
 import os
 import re
+import sys
 import tempfile
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -323,11 +325,23 @@ ARM_WINDOW_S = 120
 _armed_until = 0.0
 
 
+_warm_lock = threading.Lock()
+
+
 def _warm_model() -> None:
     """Best-effort Ollama preload fired on arm: a task can follow within
     seconds, so start the pointer model's load now instead of inside the
     first VLM step. No-op when no Ollama is reachable."""
     import http.client as _hc
+    if not _warm_lock.acquire(blocking=False):
+        return
+    try:
+        _warm_model_inner(_hc)
+    finally:
+        _warm_lock.release()
+
+
+def _warm_model_inner(_hc) -> None:
     m = re.match(r"(https?)://([^/:]+)(?::(\d+))?",
                  os.environ.get("STREAM_REMOTE_OLLAMA",
                                 "http://127.0.0.1:11434"))
@@ -390,18 +404,27 @@ async def task(req: Request, login=Depends(auth)):
     async with _task_busy, _busy:
         try:
             proc = await asyncio.create_subprocess_exec(
-                "python3", script, text.strip(),
+                sys.executable, script, text.strip(),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL)
-            out, _ = await asyncio.wait_for(proc.communicate(), 130)
-            result = json.loads(out.decode().strip().splitlines()[-1])
+            try:
+                out, _ = await asyncio.wait_for(proc.communicate(), 130)
+                result = json.loads(out.decode().strip().splitlines()[-1])
+            except asyncio.TimeoutError:
+                # A timed-out worker must not keep driving the browser —
+                # kill and reap before the locks release.
+                proc.kill()
+                await proc.wait()
+                result = {"status": "unknown", "code": "timeout",
+                          "message": "Agent timed out and was stopped."}
         except Exception as e:
             result = {"status": "unknown", "code": "agent_error",
                       "message": str(e)}
     return JSONResponse(status_code=200, content={
         "status": result.get("status", "unknown"),
         "code": result.get("code", ""),
-        "message": result.get("message", "")})
+        "message": result.get("message", ""),
+        "timing_ms": result.get("timing_ms")})
 
 
 PERMS_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -422,7 +445,7 @@ async def permissions(login=Depends(auth)):
         return _err(501, "rejected", "unsupported",
                     "No permission probe on this host.")
     proc = await asyncio.create_subprocess_exec(
-        "python3", PERMS_SCRIPT, "--check",
+        sys.executable, PERMS_SCRIPT, "--check",
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL)
     out, _ = await asyncio.wait_for(proc.communicate(), 30)

@@ -65,7 +65,7 @@ systemctl --user is-active --quiet ollama || {
 curl -sf -m 5 "http://127.0.0.1:$PORT/api/version" >/dev/null
 
 echo "-> pulling $MODEL (may take a while on first install)"
-"$DEST/bin/ollama" pull "$MODEL"
+OLLAMA_HOST="127.0.0.1:$PORT" "$DEST/bin/ollama" pull "$MODEL"
 
 # The user slice must outlive the login session for the service to
 # survive reboots; linger is a root flag we cannot set ourselves.

@@ -303,8 +303,6 @@ with one JSON object, choosing from:
   — open/launch/start a named site or app
 {"kind":"go_to","thing":"<site name>"}
   — go to / visit / navigate to a named site
-{"kind":"devin","text":"<full request>"}
-  — about devin, conversations, sessions, threads
 {"kind":"task"}
   — needs on-screen actions, or you are unsure, or anything else
 Rules: copy the user's words verbatim into q/thing — never translate,
@@ -336,10 +334,13 @@ def classify_intent(text):
             return {"kind": kind, "q": v}
     elif kind in ("open", "go_to"):
         v = d.get("thing")
-        if isinstance(v, str) and 0 < len(v) <= 80:
-            return {"kind": kind, "thing": v}
-    elif kind == "devin":
-        return {"kind": "devin", "text": text}
+        if isinstance(v, str):
+            # Classifier often keeps the tail word: "quest diagnostics
+            # site" must slug to questdiagnostics.com.
+            v = re.sub(r"\s+(?:website|web ?site|site|page|app)$", "",
+                       v.strip())
+            if 0 < len(v) <= 80:
+                return {"kind": kind, "thing": v}
     return None
 
 

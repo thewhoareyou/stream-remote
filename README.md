@@ -35,10 +35,10 @@ Things people say to it:
 | You say | What happens |
 |---|---|
 | `pause` / `resume` | deterministic op on the active player |
-| `watch Bluey` | resolved against your own catalog on the host |
-| `play the latest Taskmaster on youtube` | opens YouTube search, clicks and verifies playback |
-| `search for quest diagnostics` | opens the results page, picks the right hit |
-| `open spotify` / `open devin` | launches apps on the desktop (macOS) |
+| `watch The Office` | resolved against your own catalog on the host |
+| `play MrBeast on youtube` | opens YouTube search, clicks and verifies playback |
+| `search for tonight's nba scores` | opens the results page, picks the right hit |
+| `open spotify` / `open slack` | launches apps on the desktop (macOS) |
 | anything else | a local VLM looks at the screen and clicks — bounded steps, verified after each action |
 
 Missed phrases get logged host-side so the grammar evolves toward how

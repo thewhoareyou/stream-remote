@@ -52,6 +52,43 @@ class TestLedger(unittest.TestCase):
         self.ledger.prune()
         self.assertIsNone(self.ledger.lookup(rid))
 
+    def test_interaction_lifecycle(self):
+        ix = "f" * 36
+        # utterance stage
+        self.ledger.upsert_interaction(
+            ix, phrase="skip the ad", status="logged")
+        # command stage: same id bumps attempts, fills route/op
+        self.ledger.upsert_interaction(
+            ix, route="cmd:skip_ad", op="skip_ad",
+            request_id="a" * 36, attempt=True)
+        # result stage
+        self.ledger.upsert_interaction(
+            ix, status="ok", code="skipped", message="Ad skipped.")
+        rows = self.ledger.interactions_since(60)
+        self.assertEqual(len(rows), 1)
+        r = rows[0]
+        self.assertEqual(r["route"], "cmd:skip_ad")
+        self.assertEqual(r["attempts"], 1)
+        self.assertEqual(r["code"], "skipped")
+        self.assertEqual(r["phrase"], "skip the ad")
+        # correction marks the row
+        self.assertTrue(self.ledger.set_feedback(ix, "wrong"))
+        self.assertEqual(
+            self.ledger.interactions_since(60)[0]["feedback"], "wrong")
+        self.assertFalse(self.ledger.set_feedback("g" * 36, "wrong"))
+
+    def test_activity_buckets(self):
+        self.ledger.bump_activity("command")
+        self.ledger.bump_activity("command")
+        self.ledger.bump_activity("task")
+        self.ledger.bump_activity("utterance")
+        self.ledger.bump_activity("nope")   # unknown kinds ignored
+        buckets = self.ledger.activity_buckets()
+        self.assertEqual(len(buckets), 1)
+        self.assertEqual(buckets[0]["commands"], 2)
+        self.assertEqual(buckets[0]["tasks"], 1)
+        self.assertEqual(buckets[0]["utterances"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

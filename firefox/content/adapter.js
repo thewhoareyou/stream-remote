@@ -26,6 +26,19 @@ function byAccName(names) {
   return null;
 }
 
+/* YouTube marks ad playback on the player element and mounts overlay
+   nodes while an ad runs. Both signals are DOM-observable — use them
+   instead of guessing from pixels. */
+const AD_SEL = ".ytp-skip-ad-button, .ytp-ad-skip-button, " +
+  ".ytp-ad-skip-button-modern";
+
+function adShowing() {
+  const p = document.querySelector("#movie_player");
+  if (p && p.classList.contains("ad-showing")) return true;
+  return !!document.querySelector(
+    ".ytp-ad-player-overlay, .ytp-ad-player-overlay-layout");
+}
+
 function detectGate() {
   const body = (document.body && document.body.innerText || "")
     .toLowerCase();
@@ -82,6 +95,7 @@ function classify(expected) {
     gate,
     player: video ? (video.paused ? "paused" : "playing") : "none",
     player_time: video ? video.currentTime : null,
+    ad: adShowing(),
     title_hint: titleText.slice(0, 80)
   };
 }
@@ -257,25 +271,39 @@ async function act(op, args) {
   }
 
   if (op === "skip_ad") {
-    // YouTube exposes the control in the DOM; the generic accessible-name
-    // fallback covers other players' skip buttons.
-    const sel = ".ytp-skip-ad-button, .ytp-ad-skip-button, " +
-      ".ytp-ad-skip-button-modern";
-    const btn = document.querySelector(sel) ||
-      byAccName(["skip ad", "skip ads", "skip"]);
-    if (!btn || !visible(btn))
+    // Gate on an ad actually showing, then click ONLY the ad-skip
+    // control — never Skip Intro, "skip to content", or a saved
+    // coordinate. Recheck before the click; verify the player left
+    // the ad after it.
+    if (!adShowing())
+      return { status: "unsupported", code: "no_ad",
+        message: "No ad is playing.", observed: obs() };
+    const btn = [...document.querySelectorAll(AD_SEL)].find(visible) ||
+      byAccName(["skip ad", "skip ads", "skip this ad",
+                 "skip advertisement"]);
+    if (!btn || btn.disabled)
       return { status: "unsupported", code: "no_skip_control",
-        message: "No skippable ad is showing.", observed: obs() };
-    btn.click();
-    await new Promise((r) => setTimeout(r, 500));
-    const gone = !visible(btn) &&
-      ![...document.querySelectorAll(sel)].some(visible);
-    return gone
-      ? { status: "ok", code: "skipped",
-        message: "Ad skipped.", observed: obs() }
-      : { status: "unknown", code: "skip_unverified",
-        message: "Clicked skip; the ad may still be playing.",
+        message: "This ad cannot be skipped yet.", observed: obs() };
+    if (Date.now() >= deadline || !adShowing()
+        || !visible(btn) || btn.disabled)
+      return { status: "unknown", code: "target_changed",
+        message: "The ad state changed before the click landed.",
         observed: obs() };
+    btn.click();
+    await new Promise((r) => setTimeout(r, 600));
+    if (!adShowing()) {
+      const v2 = primaryVideo();
+      if (v2 && !v2.paused
+          && await advancing(v2, Math.min(1600, remain() || 1600)))
+        return { status: "ok", code: "skipped",
+          message: "Ad skipped.", observed: obs() };
+      return { status: "unknown", code: "skip_unverified",
+        message: "The ad ended but playback did not resume cleanly.",
+        observed: obs() };
+    }
+    return { status: "unknown", code: "ad_continues",
+      message: "An ad is still playing — the click may have missed " +
+        "or another ad started.", observed: obs() };
   }
 
   return { status: "rejected", code: "unknown_op",

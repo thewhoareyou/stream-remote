@@ -106,12 +106,17 @@ object RemoteClient {
     }
 
     fun command(ctx: Context, parsed: PhraseTable.Parsed,
-                host: PairingStore.Host? = null): Reply {
+                host: PairingStore.Host? = null,
+                interaction: String? = null): Reply {
         val id = UUID.randomUUID().toString()
         val body = JSONObject().apply {
             put("id", id)
             put("sent_at", isoNow())
             put("op", parsed.op)
+            // Voice flows pass the utterance's interaction id so the
+            // whole path lands on one ledger row; plain button presses
+            // mint their own.
+            put("interaction", interaction ?: UUID.randomUUID().toString())
             parsed.title?.let { put("title", it) }
             parsed.seconds?.let { put("seconds", it) }
             parsed.points?.let { put("points", it) }
@@ -145,13 +150,34 @@ object RemoteClient {
         }
     }
 
+    /** One-tap correction: 'That didn't work' marks the interaction row
+     *  — a user report always outweighs the model's own success claim. */
+    fun feedback(ctx: Context, interaction: String,
+                 host: PairingStore.Host? = null) {
+        try {
+            val c = conn(ctx, "/v1/feedback", host).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            c.outputStream.use {
+                it.write(JSONObject()
+                    .put("interaction", interaction).toString().toByteArray())
+            }
+            c.responseCode  // drain
+        } catch (_: Exception) {}
+    }
+
     /** Fire-and-forget: record a heard phrase on the host so misses feed
      *  back into the phrase table. Never blocks, never surfaces errors. */
     fun logUtterance(ctx: Context, text: String, parsed: PhraseTable.Parsed?,
-                     host: PairingStore.Host? = null) {
+                     host: PairingStore.Host? = null,
+                     interaction: String? = null, ignored: Boolean = false) {
         val body = JSONObject().apply {
             put("text", text.take(300))
-            put("matched", parsed != null)
+            put("matched", parsed != null && !ignored)
+            if (ignored) put("ignored", true)
+            interaction?.let { put("interaction", it) }
             parsed?.op?.let { put("op", it) }
         }.toString()
         try {
@@ -168,8 +194,12 @@ object RemoteClient {
     /** Freeform task escalation — utterance that missed the phrase
      *  table. Host runs the agent loop; may take ~2min. */
     fun task(ctx: Context, text: String,
-             host: PairingStore.Host? = null): Reply {
-        val body = JSONObject().apply { put("text", text.take(300)) }.toString()
+             host: PairingStore.Host? = null,
+             interaction: String? = null): Reply {
+        val body = JSONObject().apply {
+            put("text", text.take(300))
+            interaction?.let { put("interaction", it) }
+        }.toString()
         return try {
             val c = conn(ctx, "/v1/task", host).apply {
                 requestMethod = "POST"

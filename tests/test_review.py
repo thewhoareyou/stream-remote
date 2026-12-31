@@ -1,0 +1,128 @@
+import os
+import sys
+import time
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "controller"))
+import review  # noqa: E402
+
+
+class TestQuietSlot(unittest.TestCase):
+    @staticmethod
+    def _ts_at(hour):
+        lt = time.localtime()
+        return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, hour,
+                            0, 0, 0, 0, -1))
+
+    def test_least_used_hour_in_window(self):
+        # Buckets at LOCAL hours 2/3/4am: heavy at 2, quiet 3, some 4.
+        buckets = [
+            {"bucket": self._ts_at(2), "commands": 50, "tasks": 10,
+             "utterances": 0},
+            {"bucket": self._ts_at(3), "commands": 0, "tasks": 0,
+             "utterances": 0},
+            {"bucket": self._ts_at(4), "commands": 5, "tasks": 0,
+             "utterances": 0},
+        ]
+        self.assertEqual(review.quiet_slot_hour(buckets), 3)
+
+    def test_empty_history_uses_window_start(self):
+        self.assertEqual(review.quiet_slot_hour([]), 2)
+
+
+class TestGrouping(unittest.TestCase):
+    def test_episode_groups_immediate_repeats(self):
+        t = time.time()
+        rows = [
+            {"interaction_id": "i1", "phrase": "skip the ad",
+             "route": "task", "op": None, "status": "ok",
+             "code": "task_done", "message": "x", "attempts": 1,
+             "feedback": None, "created": t - 100},
+            {"interaction_id": "i2", "phrase": "skip the ad",
+             "route": "task", "op": None, "status": "ok",
+             "code": "task_done", "message": "x", "attempts": 1,
+             "feedback": "wrong", "created": t - 90},
+            {"interaction_id": "i3", "phrase": "skip the ad",
+             "route": "task", "op": None, "status": "ok",
+             "code": "task_done", "message": "x", "attempts": 1,
+             "feedback": None, "created": t},  # >10min later? no — same ep
+        ]
+        eps = review.group_interactions(rows)
+        self.assertEqual(len(eps), 1)
+        self.assertEqual(eps[0]["episode_size"], 3)
+        self.assertEqual(eps[0]["user_corrections"], 1)
+
+    def test_episode_splits_after_gap(self):
+        t = time.time()
+        rows = [
+            {"interaction_id": "i1", "phrase": "pause", "route": "cmd:pause",
+             "op": "pause", "status": "ok", "code": "paused", "message": "",
+             "attempts": 1, "feedback": None, "created": t - 2000},
+            {"interaction_id": "i2", "phrase": "pause", "route": "cmd:pause",
+             "op": "pause", "status": "ok", "code": "paused", "message": "",
+             "attempts": 1, "feedback": None, "created": t},
+        ]
+        self.assertEqual(len(review.group_interactions(rows)), 2)
+
+
+class TestGates(unittest.TestCase):
+    def test_all_gates_pass_when_idle_and_resourced(self):
+        with patch.object(review, "gpu_stats", return_value=(0, 200)), \
+             patch.object(review, "mem_available_mb", return_value=5000):
+            ok, reasons = review.gates_ok(
+                last_activity=time.time() - 4000,
+                task_busy=False, cmd_busy=False, player_playing=False)
+        self.assertTrue(ok, reasons)
+
+    def test_recent_activity_blocks(self):
+        with patch.object(review, "gpu_stats", return_value=(0, 200)), \
+             patch.object(review, "mem_available_mb", return_value=5000):
+            ok, reasons = review.gates_ok(
+                last_activity=time.time() - 10,
+                task_busy=False, cmd_busy=False, player_playing=False)
+        self.assertFalse(ok)
+        self.assertIn("recent activity", reasons)
+
+    def test_streaming_blocks(self):
+        with patch.object(review, "gpu_stats", return_value=(35, 300)), \
+             patch.object(review, "mem_available_mb", return_value=5000):
+            ok, reasons = review.gates_ok(
+                last_activity=time.time() - 4000,
+                task_busy=False, cmd_busy=False, player_playing=False)
+        self.assertFalse(ok)
+        self.assertIn("active stream (encoder)", reasons)
+
+    def test_missing_signals_defer(self):
+        with patch.object(review, "gpu_stats", return_value=None), \
+             patch.object(review, "mem_available_mb", return_value=None):
+            ok, reasons = review.gates_ok(
+                last_activity=0, task_busy=False, cmd_busy=False,
+                player_playing=None)
+        self.assertFalse(ok)
+        self.assertIn("gpu signal unavailable", reasons)
+        self.assertIn("playback signal unavailable", reasons)
+
+
+class TestReport(unittest.TestCase):
+    def test_render_caps_at_three_and_cites(self):
+        eps = [{"episode_size": 1, "route": "task", "op": None,
+                "phrase": "skip the ad",
+                "interaction_ids": ["i1"], "attempts": 1,
+                "statuses": ["ok:task_done"], "user_corrections": 1,
+                "first": 1.0}]
+        out = '{"recommendations":[' + ",".join(
+            '{"kind":"repair","summary":"s%d","evidence":["i1"],'
+            '"proposed_change":"p","never":"n","disproof_test":"t"}'
+            % i for i in range(5)) + '],"notes":"n"}'
+        report = review.render_report(eps, out)
+        self.assertIn("corrections=1", report)
+        self.assertEqual(report.count("## "), 4)  # 3 recs + episodes hdr
+
+    def test_empty_night(self):
+        report = review.render_report([], None)
+        self.assertIn("night skipped", report)
+
+
+if __name__ == "__main__":
+    unittest.main()

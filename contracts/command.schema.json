@@ -10,7 +10,11 @@
     "op": {
       "type": "string",
       "enum": ["watch", "details", "pause", "resume", "seek",
-               "volume_step", "next_episode", "skip_intro"]
+               "volume_step", "next_episode", "skip_intro", "skip_ad"]
+    },
+    "interaction": {
+      "type": "string", "maxLength": 36,
+      "description": "phone-generated id tying utterance/command/task/feedback to one interaction"
     },
     "title": {
       "type": "string",
@@ -46,7 +50,7 @@
     },
     {
       "if": { "properties": { "op": { "enum": ["pause", "resume",
-              "next_episode", "skip_intro"] } } },
+              "next_episode", "skip_intro", "skip_ad"] } } },
       "then": { "not": { "anyOf": [
         { "required": ["title"] }, { "required": ["seconds"] },
         { "required": ["points"] } ] } }

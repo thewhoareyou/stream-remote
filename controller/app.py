@@ -58,6 +58,8 @@ EXPECTED_DISPLAY = os.environ.get("STREAM_REMOTE_EXPECTED_DISPLAY", "")
 LOG_UTTERANCES = os.environ.get("STREAM_REMOTE_LOG_UTTERANCES", "1") != "0"
 UTTERANCE_RETENTION_S = float(
     os.environ.get("STREAM_REMOTE_UTTERANCE_RETENTION_S", str(7 * 86400)))
+INTERACTION_RETENTION_S = float(
+    os.environ.get("STREAM_REMOTE_INTERACTION_RETENTION_S", str(7 * 86400)))
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 ledger = Ledger(LEDGER_PATH)
@@ -145,10 +147,15 @@ def _validate(body):
     """Schema-lite validation (unknown fields, ranges, required args)."""
     if not isinstance(body, dict):
         return ("invalid", "not an object")
-    allowed = {"id", "sent_at", "op", "title", "seconds", "points"}
+    allowed = {"id", "sent_at", "op", "title", "seconds", "points",
+               "interaction"}
     extra = set(body) - allowed
     if extra:
         return ("invalid", f"unknown fields: {sorted(extra)}")
+    ix = body.get("interaction")
+    if ix is not None and not (isinstance(ix, str) and re.fullmatch(
+            r"[0-9a-fA-F-]{36}", ix)):
+        return ("invalid", "interaction must be a uuid")
     rid = body.get("id")
     if not isinstance(rid, str) or not re.fullmatch(
             r"[0-9a-fA-F-]{36}", rid or ""):
@@ -195,6 +202,18 @@ def _validate(body):
 
 _busy = asyncio.Lock()
 
+# Timestamp of the last command/task — the off-hours reviewer's idle gate.
+# Arm heartbeats and utterance logs don't count: they can fire while the
+# app is simply left open.
+_last_activity = 0.0
+
+_URL_RE = re.compile(r"https?://\S+|www\.\S+", re.IGNORECASE)
+
+
+def _redact(text: str) -> str:
+    """Strip full URLs before a phrase hits local storage."""
+    return _URL_RE.sub("[url]", text)
+
 
 async def _launch_browser():
     # Ask the launch owner to start the managed Firefox. start-firefox.sh
@@ -226,6 +245,15 @@ async def commands(req: Request, login=Depends(auth)):
     problem = _validate(body)
     if problem:
         return _err(422, "rejected", problem[0], problem[1])
+
+    global _last_activity
+    _last_activity = time.time()
+    ledger.bump_activity("command")
+    interaction = body.get("interaction")
+    if isinstance(interaction, str):
+        ledger.upsert_interaction(
+            interaction, route=f"cmd:{body['op']}", op=body["op"],
+            request_id=body["id"], attempt=True)
 
     # Ledger: replay/ID-conflict semantics
     res = ledger.reserve(body["id"], body)
@@ -281,6 +309,10 @@ async def commands(req: Request, login=Depends(auth)):
     status = result.get("status", "unknown")
     ledger.finish(body["id"], status, result.get("code"),
                   result.get("message"), result.get("observed"))
+    if isinstance(interaction, str):
+        ledger.upsert_interaction(
+            interaction, status=status, code=result.get("code"),
+            message=result.get("message"))
     return JSONResponse(status_code=200, content={
         "id": body["id"], "status": status, "code": result.get("code"),
         "message": result.get("message"), "observed": result.get("observed") or {}})
@@ -306,7 +338,39 @@ async def utterances(req: Request, login=Depends(auth)):
     if LOG_UTTERANCES:
         ledger.log_utterance(login, text.strip(), matched,
                              op if isinstance(op, str) else None)
+    # Interaction ledger: one row per phone-initiated interaction —
+    # the command/task result upserts onto this same row.
+    ix = body.get("interaction")
+    if isinstance(ix, str) and re.fullmatch(r"[0-9a-fA-F-]{36}", ix):
+        ignored = body.get("ignored") is True
+        ledger.upsert_interaction(
+            ix,
+            phrase=_redact(text.strip()),
+            route="ignored" if ignored else None,
+            op=op if isinstance(op, str) else None,
+            status="ignored" if ignored else "logged")
+        ledger.bump_activity("utterance")
     return {"status": "ok"}
+
+
+@app.post("/v1/feedback")
+async def feedback(req: Request, login=Depends(auth)):
+    """One-tap 'That didn't work' — a user correction always outweighs a
+    model's own success claim when the reviewer reads the evidence."""
+    if not login:
+        return _err(401, "rejected", "unauthorized", "No valid identity.")
+    try:
+        body = await req.json()
+    except Exception:
+        return _err(422, "rejected", "bad_json", "Body must be JSON.")
+    ix = body.get("interaction")
+    if not isinstance(ix, str) or not re.fullmatch(
+            r"[0-9a-fA-F-]{36}", ix):
+        return _err(422, "rejected", "invalid",
+                    "interaction must be a uuid.")
+    if ledger.set_feedback(ix, "wrong"):
+        return {"status": "ok"}
+    return _err(404, "rejected", "not_found", "Unknown interaction id.")
 
 
 @app.get("/v1/utterances")
@@ -400,10 +464,24 @@ async def task(req: Request, login=Depends(auth)):
         return _err(409, "rejected", "busy",
                     "Another operation is in flight.")
 
+    global _last_activity
+    _last_activity = time.time()
+    ledger.bump_activity("task")
+    ix = body.get("interaction")
+    interaction = ix if isinstance(ix, str) and re.fullmatch(
+        r"[0-9a-fA-F-]{36}", ix) else None
+    if interaction:
+        ledger.upsert_interaction(
+            interaction, phrase=_redact(text.strip()), route="task",
+            attempt=True)
+
     script = os.environ.get(
         "STREAM_REMOTE_AGENT",
         os.path.join(os.path.dirname(os.path.abspath(__file__)),
                      "..", "agent", "agent.py"))
+    env = dict(os.environ)
+    if interaction:
+        env["STREAM_REMOTE_INTERACTION"] = interaction
     # Both locks held for the whole run: the agent and a deterministic
     # command would otherwise drive the same managed browser at once.
     async with _task_busy, _busy:
@@ -411,7 +489,8 @@ async def task(req: Request, login=Depends(auth)):
             proc = await asyncio.create_subprocess_exec(
                 sys.executable, script, text.strip(),
                 stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL)
+                stderr=asyncio.subprocess.DEVNULL,
+                env=env)
             try:
                 out, _ = await asyncio.wait_for(proc.communicate(), 130)
                 result = json.loads(out.decode().strip().splitlines()[-1])
@@ -434,6 +513,10 @@ async def task(req: Request, login=Depends(auth)):
         except Exception as e:
             result = {"status": "unknown", "code": "agent_error",
                       "message": str(e)}
+    if interaction:
+        ledger.upsert_interaction(
+            interaction, status=result.get("status", "unknown"),
+            code=result.get("code"), message=result.get("message"))
     return JSONResponse(status_code=200, content={
         "status": result.get("status", "unknown"),
         "code": result.get("code", ""),
@@ -537,12 +620,105 @@ def _media_capable() -> bool:
     return PERSONALITY != "agent"
 
 
+@app.get("/v1/review")
+async def review_latest(login=Depends(auth)):
+    """Latest off-hours review report (markdown)."""
+    if not login:
+        return _err(401, "rejected", "unauthorized", "No valid identity.")
+    try:
+        with open(os.path.join(REVIEW_DIR, "latest.md")) as f:
+            return {"status": "ok", "report": f.read()}
+    except OSError:
+        return {"status": "ok", "report": ""}
+
+
+REVIEW_DIR = os.path.join(
+    os.environ.get("XDG_RUNTIME_DIR")
+    or os.path.join(tempfile.gettempdir(), f"stream-remote-{os.getuid()}"),
+    "stream-remote", "review")
+
+
+async def _player_state_probe():
+    """True if a managed player reports 'playing', False if no player is
+    open, None when the signal can't be obtained (reviewer defers)."""
+    try:
+        r = await bridge.command(
+            f"observe-{int(time.time())}", {"op": "observe"}, 2.0)
+        if r.get("code") == "no_managed_tab":
+            return False
+        player = (r.get("observed") or {}).get("player")
+        return None if player is None else player == "playing"
+    except Exception:
+        return None
+
+
+async def _review_loop():
+    """Off-hours reviewer: inside the configured window, on the
+    least-used hour, once per night, only when the box is fully idle.
+    Never takes _busy/_task_busy — the probe is a read-only observe."""
+    from review import (REVIEW_ENABLED, REVIEW_IDLE_S, REVIEW_LOOKBACK_S,
+                        build_prompt, call_review_model, gates_ok,
+                        group_interactions, quiet_slot_hour,
+                        render_report)
+    if not REVIEW_ENABLED:
+        return
+    ran_night = None
+    while True:
+        await asyncio.sleep(300)
+        try:
+            if (int(time.strftime("%H"))
+                    != quiet_slot_hour(ledger.activity_buckets())):
+                continue
+            night = time.strftime("%Y-%m-%d")
+            if ran_night == night:
+                continue
+            probe = await _player_state_probe()
+            ok, _ = gates_ok(
+                last_activity=_last_activity,
+                task_busy=_task_busy.locked(), cmd_busy=_busy.locked(),
+                player_playing=probe)
+            if not ok:
+                continue
+            ran_night = night  # one attempt per night, empty or not
+            episodes = group_interactions(
+                ledger.interactions_since(REVIEW_LOOKBACK_S))
+            if not episodes:
+                continue  # empty nights are skipped, no report
+            out = await asyncio.to_thread(
+                call_review_model, build_prompt(episodes))
+            # Use resuming mid-run discards the report — the model then
+            # unloads on Ollama's keep-alive timer by itself.
+            if time.time() - _last_activity < REVIEW_IDLE_S:
+                continue
+            os.makedirs(REVIEW_DIR, exist_ok=True)
+            report = render_report(episodes, out)
+            for name in (f"review-{night}.md", "latest.md"):
+                with open(os.path.join(REVIEW_DIR, name), "w") as f:
+                    f.write(report)
+            print(f"[review] report written "
+                  f"({len(episodes)} episodes)", flush=True)
+        except Exception as e:
+            print(f"[review] skipped: {e}", flush=True)
+
+
+async def _prune_loop():
+    while True:
+        await asyncio.sleep(3600)
+        try:
+            ledger.prune(86400, UTTERANCE_RETENTION_S,
+                         INTERACTION_RETENTION_S)
+        except Exception:
+            pass
+
+
 @app.on_event("startup")
 async def _startup():
     os.makedirs(os.path.dirname(SOCK), exist_ok=True)
     os.chmod(os.path.dirname(SOCK), 0o700)
-    ledger.prune(86400, UTTERANCE_RETENTION_S)
+    ledger.prune(86400, UTTERANCE_RETENTION_S, INTERACTION_RETENTION_S)
     asyncio.create_task(serve_task())
+    asyncio.create_task(_prune_loop())
+    asyncio.create_task(_review_loop())
 
 
 async def serve_task():

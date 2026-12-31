@@ -75,7 +75,9 @@ function reply(request_id, result) {
   }
 }
 
-/* Managed-tab ownership: one Disney+ tab per browser lifetime. */
+/* Managed-tab ownership: one Disney+ tab per browser lifetime. Only
+   navigation ops (watch/details) use it — they launch the catalog
+   target there. */
 async function ownedTab(createIfMissing, url) {
   if (managedTabId !== null) {
     try {
@@ -133,16 +135,87 @@ async function healAdapter(tabId, deadline) {
 
 const NO_LISTENER = /receiving end does not exist|establish connection/i;
 
+/* Hosts that carry the content adapter — commands for "the current
+   player" resolve against these only. Every other tab is a background
+   tab and is left alone. */
+const PLAYER_URLS = [
+  "https://www.disneyplus.com/*",
+  "https://www.youtube.com/*",
+];
+let lastPlayerTabId = null;
+
+/* The active player = the injected tab whose adapter reports media.
+   Prefer audible+playing, then any playing, then the last player we
+   acted on, then any paused player. Two playing players at once is
+   genuinely ambiguous unless one is audible. */
+async function playerTab() {
+  const tabs = [];
+  for (const pat of PLAYER_URLS)
+    tabs.push(...await browser.tabs.query({ url: pat }).catch(() => []));
+  const withMedia = [];
+  for (const t of tabs) {
+    const st = await queryAdapter(t.id, { type: "observe" })
+      .catch(() => null);
+    if (st && st.player && st.player !== "none")
+      withMedia.push({ t, st });
+  }
+  if (!withMedia.length) return null;
+  const playing = withMedia.filter((x) => x.st.player === "playing");
+  const pool = playing.length ? playing : withMedia;
+  if (pool.length > 1) {
+    const aud = pool.find((x) => x.t.audible);
+    if (aud) return aud.t;
+    if (playing.length > 1)
+      throw { status: "unknown", code: "ambiguous_player",
+        message: "Two players are active; point at one first." };
+  }
+  const last = pool.find((x) => x.t.id === lastPlayerTabId);
+  return (last || pool[0]).t;
+}
+
 async function dispatch(cmd, deadline) {
   const op = cmd.op;
   const needsNav = op === "watch" || op === "details";
   const url = cmd.title_url;
-  const tab = await ownedTab(needsNav, url);
+  // Internal read-only probe (reviewer gates on live playback state) —
+  // never reaches the act loop and mutates nothing. Reports the most
+  // active player state found across managed tabs.
+  if (op === "observe") {
+    const tabs = [];
+    for (const pat of PLAYER_URLS)
+      tabs.push(...await browser.tabs.query({ url: pat }).catch(() => []));
+    let best = null;
+    for (const t of tabs) {
+      const st = await queryAdapter(t.id, { type: "observe" })
+        .catch(() => null);
+      if (st && st.player && st.player !== "none") {
+        best = st;
+        if (st.player === "playing") break;
+      }
+    }
+    if (!best)
+      return { status: "unavailable", code: "no_managed_tab",
+        message: "No managed player is open on this display.",
+        observed: {} };
+    return { status: "ok", code: "observed", observed: best };
+  }
+  let tab;
+  try {
+    tab = needsNav ? await ownedTab(true, url) : await playerTab();
+  } catch (e) {
+    // playerTab throws a result-shaped object for genuine ambiguity —
+    // pass it through rather than mangling it into adapter_error.
+    if (e && e.code) return e;
+    throw e;
+  }
 
   if (!tab)
     return { status: "unavailable", code: "no_managed_tab",
-      message: "No Disney+ tab and this command cannot create one.",
+      message: needsNav
+        ? "No Disney+ tab and this command cannot create one."
+        : "No managed player is open on this display.",
       observed: {} };
+  if (!needsNav) lastPlayerTabId = tab.id;
 
   await browser.tabs.update(tab.id, { active: true });
   await browser.windows.update(tab.windowId, { focused: true }).catch(() => {});

@@ -11,9 +11,11 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.view.Gravity
 import android.view.View
+import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import java.util.UUID
 import java.util.concurrent.Executors
 
 /**
@@ -41,7 +43,10 @@ class VoiceActivity : Activity() {
     private lateinit var result: TextView
     private lateinit var spinner: ProgressBar
     private lateinit var zones: LinearLayout
+    private lateinit var feedbackBtn: Button
     private var engineTag = ""
+    private var lastInteraction: String? = null
+    private var lastHost: PairingStore.Host? = null
 
     private val stopper = Runnable { speech?.stop() }
 
@@ -92,6 +97,17 @@ class VoiceActivity : Activity() {
         result = findViewById(R.id.voice_result)
         spinner = findViewById(R.id.voice_spinner)
         zones = findViewById(R.id.zones)
+        feedbackBtn = findViewById(R.id.feedback)
+        feedbackBtn.setOnClickListener {
+            // "That didn't work" — lands on the interaction row so the
+            // reviewer weighs the correction above the model's claim.
+            val ix = lastInteraction ?: return@setOnClickListener
+            feedbackBtn.visibility = View.GONE
+            netExec.execute {
+                runCatching {
+                    RemoteClient.feedback(this@VoiceActivity, ix, lastHost) }
+            }
+        }
         buildZones()
         findViewById<TextView>(R.id.nav_remote).setOnClickListener {
             startActivity(Intent(this, MainActivity::class.java)
@@ -236,20 +252,31 @@ class VoiceActivity : Activity() {
             override fun onFinal(text: String) {
                 if (phase != Phase.LISTENING) return
                 status.text = "“$text”"
+                // One interaction id for the whole flow: utterance log,
+                // routed command, and any task-tier escalation all land
+                // on the same ledger row.
+                val iid = UUID.randomUUID().toString()
+                lastInteraction = iid
+                lastHost = zoneHost
+                feedbackBtn.visibility = View.GONE
                 val p = PhraseTable.parse(text)
+                val negated = NEGATION.containsMatchIn(text)
+                val midNegated = p != null && p.title == null &&
+                    MID_NEGATION.containsMatchIn(text)
                 executor.execute {
                     runCatching { RemoteClient.logUtterance(
-                        this@VoiceActivity, text, p, zoneHost) }
+                        this@VoiceActivity, text, p, zoneHost,
+                        interaction = iid,
+                        ignored = negated || midNegated) }
                 }
                 when {
-                    NEGATION.containsMatchIn(text) -> {
+                    negated -> {
                         // A negation must never reach the task agent:
                         // "don't pause" is a dropped utterance, not a task.
                         appendLog("· \"$text\" — ignored")
                         toIdle()
                     }
-                    p != null && p.title == null &&
-                        MID_NEGATION.containsMatchIn(text) -> {
+                    midNegated -> {
                         // A negated plain op ("pause please don't") is
                         // dropped too — checked before the command runs.
                         // Title ops are exempt: titles may legitimately
@@ -257,8 +284,8 @@ class VoiceActivity : Activity() {
                         appendLog("· \"$text\" — ignored")
                         toIdle()
                     }
-                    p != null -> send(p, text)
-                    else -> sendTask(text)
+                    p != null -> send(p, text, iid)
+                    else -> sendTask(text, iid)
                 }
             }
             override fun onError(message: String) {
@@ -276,11 +303,13 @@ class VoiceActivity : Activity() {
         handler.postDelayed(stopper, CAPTURE_MS)
     }
 
-    private fun send(p: PhraseTable.Parsed, text: String? = null) {
+    private fun send(p: PhraseTable.Parsed, text: String? = null,
+                     iid: String? = null) {
         phase = Phase.SENDING
         spinner.visibility = View.VISIBLE
         executor.execute {
-            val reply = runCatching { RemoteClient.command(this, p, zoneHost) }
+            val reply = runCatching {
+                RemoteClient.command(this, p, zoneHost, iid) }
                 .getOrDefault(RemoteClient.Reply.Offline)
             runOnUiThread {
                 // unknown_title = deterministic path can't take it, but
@@ -292,7 +321,7 @@ class VoiceActivity : Activity() {
                         && text != null) {
                     appendLog("→ not in catalog — asking the agent"
                         + " · $engineTag")
-                    sendTask(text)
+                    sendTask(text, iid)
                     return@runOnUiThread
                 }
                 spinner.visibility = View.GONE
@@ -305,6 +334,8 @@ class VoiceActivity : Activity() {
                     RemoteClient.Reply.Offline -> getString(R.string.offline)
                 }
                 appendLog("→ $line · $engineTag")
+                if (reply is RemoteClient.Reply.Done)
+                    feedbackBtn.visibility = View.VISIBLE
                 toIdle()
             }
         }
@@ -320,13 +351,14 @@ class VoiceActivity : Activity() {
         status.text = "Tap a zone to record"
     }
 
-    private fun sendTask(text: String) {
+    private fun sendTask(text: String, iid: String? = null) {
         phase = Phase.SENDING
         lastProgress = ""
         spinner.visibility = View.VISIBLE
         handler.postDelayed(progressPoll, 1500)
         executor.execute {
-            val reply = runCatching { RemoteClient.task(this, text, zoneHost) }
+            val reply = runCatching {
+                RemoteClient.task(this, text, zoneHost, iid) }
                 .getOrDefault(RemoteClient.Reply.Offline)
             // The last step line can land after the final poll tick —
             // one extra fetch so fast tasks still show a trail.
@@ -348,6 +380,8 @@ class VoiceActivity : Activity() {
                     RemoteClient.Reply.Offline -> getString(R.string.offline)
                 }
                 appendLog("→ $line · $engineTag")
+                if (reply is RemoteClient.Reply.Done)
+                    feedbackBtn.visibility = View.VISIBLE
                 toIdle()
             }
         }

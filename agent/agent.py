@@ -41,6 +41,9 @@ _PROGRESS = os.path.join(
     "stream-remote", "agent-progress")
 _TRANSCRIPT = _PROGRESS + "-transcript.jsonl"
 _TASK = None
+# Phone-generated interaction id — ties this task run back to the
+# utterance/command in the controller's interaction ledger.
+_INTERACTION = os.environ.get("STREAM_REMOTE_INTERACTION", "")
 
 
 def _progress(line):
@@ -54,6 +57,8 @@ def _progress(line):
 
 def _transcript(rec):
     rec["task"] = _TASK
+    if _INTERACTION:
+        rec["interaction"] = _INTERACTION
     try:
         with open(_TRANSCRIPT, "a") as f:
             f.write(json.dumps(rec) + "\n")
@@ -69,6 +74,8 @@ def _finish(r):
         r["timing_ms"] = {k: round(v * 1000) for k, v in _SPEND.items()}
         r["timing_ms"]["elapsed"] = round(
             (time.time() - (_TASK or 0)) * 1000)
+    if _INTERACTION:
+        r["interaction"] = _INTERACTION
     _transcript({"done": True, "result": r,
                  "elapsed": round(time.time() - (_TASK or 0), 1)})
     _progress(str(r.get("message") or ""))

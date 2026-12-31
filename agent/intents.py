@@ -18,7 +18,8 @@ Kinds:
 import re
 
 _YT = (
-    re.compile(r"open\s+youtube\s+and\s+play\s+(.+)$", re.I),
+    re.compile(r"open\s+(?:up\s+)?youtube\s+(?:and|to)\s+"
+               r"(?:play|watch|search for|find)\s+(.+)$", re.I),
     re.compile(r"(?:play|watch|put on|show me|search for)\s+"
                r"(.+?)\s+on\s+youtube$", re.I),
 )

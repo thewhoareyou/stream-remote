@@ -32,6 +32,21 @@ class TestIntentOrdering(unittest.TestCase):
         self.assertEqual(r["kind"], "youtube_play")
         self.assertIn("mrbeast", r["q"])
 
+    def test_open_up_youtube_variants(self):
+        # The "open up youtube" ASR variant must not fall through to the
+        # generic open/VLM path (regression: three wasted VLM clicks on
+        # a new-tab shortcut tile).
+        for t, q in (
+                ("open up youtube and play elias orkowski",
+                 "elias orkowski"),
+                ("open youtube and play blippi", "blippi"),
+                ("open youtube to play jazz", "jazz"),
+                ("open youtube and watch the news", "the news"),
+                ("open youtube and search for cats", "cats")):
+            r = intents.parse(t)
+            self.assertEqual(r["kind"], "youtube_play", t)
+            self.assertEqual(r["q"], q, t)
+
     def test_open_and_go_to(self):
         self.assertEqual(intents.parse("open spotify")["kind"], "open")
         self.assertEqual(intents.parse("go to gmail")["kind"], "go_to")

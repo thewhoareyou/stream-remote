@@ -93,8 +93,10 @@ Reply with ONE JSON object only. Actions:
 {"action":"fail","message":"why it cannot be done"}
 Every action object MUST also carry "why":"the UI target you intend
 (e.g. 'first video thumbnail')" — a few words, for the user log.
-Rules: act once per reply; prefer navigate for known sites; click the
-center of the target; when the goal is visibly achieved, reply done."""
+Rules: act once per reply; when the goal names a website, navigate to
+its domain (e.g. youtube.com) instead of hunting for shortcut icons or
+tiles; click the center of the target; when the goal is visibly
+achieved, reply done."""
 
 VERIFY_SYS = ("Look at the screenshot. Reply ONLY with "
               "{\"done\":true,\"message\":\"what was achieved, "
@@ -379,6 +381,14 @@ def try_intent(m, intent):
             m.nav(f"https://{site}/")
             return {"status": "ok", "code": "opened",
                     "message": f"Opened {site}."}
+        # "open quest diagnostics" -> questdiagnostics.com: a domain
+        # guess beats a VLM click-hunt on the new-tab page. Slugs only —
+        # arbitrary words must not become navigations.
+        slug = re.sub(r"[^a-z0-9]", "", site)
+        if 4 <= len(slug) <= 30 and " " in site.strip():
+            m.nav(f"https://{slug}.com/")
+            return {"status": "ok", "code": "opened",
+                    "message": f"Opened {slug}.com (guessed domain)."}
         return None
     if kind == "devin":
         m.nav("https://devin.ai")

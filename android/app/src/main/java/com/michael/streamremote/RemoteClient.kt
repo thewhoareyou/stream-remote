@@ -128,7 +128,17 @@ object RemoteClient {
             when (c.responseCode) {
                 200 -> parseOutcome(id, c.inputStream.readBytes().toString(Charsets.UTF_8))
                 401, 403 -> Reply.AuthFailed(c.responseCode)
-                else -> lookup(ctx, id, host)
+                else -> {
+                    // Rejections (422 invalid, 409 busy, 503 unavailable)
+                    // carry {status, code, message} — show THAT, not the
+                    // misleading offline line. Only a truly empty or
+                    // unparseable body falls through to the id lookup.
+                    val errBody = runCatching {
+                        (c.errorStream ?: c.inputStream)
+                            .readBytes().toString(Charsets.UTF_8) }.getOrNull()
+                    errBody?.let { parseOutcome(id, it) }
+                        ?.takeIf { it is Reply.Done } ?: lookup(ctx, id, host)
+                }
             }
         } catch (e: IOException) {
             lookup(ctx, id, host)

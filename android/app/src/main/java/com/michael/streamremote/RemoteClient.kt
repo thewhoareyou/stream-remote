@@ -181,10 +181,15 @@ object RemoteClient {
             when (c.responseCode) {
                 200 -> {
                     val o = JSONObject(c.inputStream.readBytes().toString(Charsets.UTF_8))
+                    val ms = o.optJSONObject("timing_ms")
+                        ?.optLong("elapsed") ?: 0L
                     Reply.Done(Outcome(
                         o.optString("status", "unknown"),
                         o.optString("code", ""),
-                        o.optString("message", ""), ""))
+                        o.optString("message", "") +
+                            if (ms > 0)
+                                " · ${"%.1f".format(ms / 1000.0)}s"
+                            else "", ""))
                 }
                 401, 403 -> Reply.AuthFailed(c.responseCode)
                 else -> Reply.Offline
@@ -246,9 +251,11 @@ object RemoteClient {
 
     /** Arm the host's task tier for the next ~2 minutes — the app's
      *  presence handshake. Called on resume + heartbeat while open. */
-    fun arm(ctx: Context, host: PairingStore.Host? = null) {
+    fun arm(ctx: Context, host: PairingStore.Host? = null,
+            warm: Boolean = false) {
         try {
-            val c = conn(ctx, "/v1/arm", host).apply {
+            val c = conn(ctx, "/v1/arm" + if (warm) "?warm=1" else "",
+                         host).apply {
                 requestMethod = "POST"
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")

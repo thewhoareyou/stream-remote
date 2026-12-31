@@ -124,8 +124,11 @@ async function queryAdapter(tabId, request) {
 async function healAdapter(tabId, deadline) {
   await browser.tabs.reload(tabId).catch(() => {});
   await waitForTabComplete(tabId, deadline).catch(() => {});
-  // document_idle (adapter injection) can lag status=complete a beat
-  await new Promise((r) => setTimeout(r, 800));
+  // document_idle (adapter injection) can lag status=complete a beat —
+  // but bound the settle to the remaining budget.
+  const left = deadline - Date.now();
+  if (left > 0)
+    await new Promise((r) => setTimeout(r, Math.min(800, left)));
 }
 
 const NO_LISTENER = /receiving end does not exist|establish connection/i;
@@ -150,7 +153,8 @@ async function dispatch(cmd, deadline) {
     let state = await queryAdapter(tab.id,
       { type: "observe", expected }).catch(() => null);
     if (!state) {
-      await healAdapter(tab.id, deadline);
+      if (Date.now() < deadline)
+        await healAdapter(tab.id, deadline);
       state = await queryAdapter(tab.id,
         { type: "observe", expected }).catch(() => null);
     }
@@ -174,7 +178,8 @@ async function dispatch(cmd, deadline) {
         ? { status: "unknown", code: "adapter_error",
             message: String(result), observed: {} }
         : result;
-    if (attempt === 0) await healAdapter(tab.id, deadline);
+    if (attempt === 0 && Date.now() < deadline)
+      await healAdapter(tab.id, deadline);
   }
   return { status: "unknown", code: "adapter_error",
     message: "Could not establish connection. Receiving end does not exist.",
@@ -188,8 +193,10 @@ async function navigateAndAct(tabId, cmd, url, state, deadline) {
 
   if (!onSeriesPage) {
     // A player for the right title stays in place — resume/verify here
-    // rather than navigating away to the series page.
-    if (state.identity_match === true && state.player !== "none") {
+    // rather than navigating away to the series page. Only for watch:
+    // details must still navigate to its page, not resume the player.
+    if (cmd.op === "watch"
+        && state.identity_match === true && state.player !== "none") {
       if (state.player === "playing" && state.player_time != null) {
         // "playing" is a snapshot claim; verify the clock advances
         // before reporting already_playing (frozen video stays paused-

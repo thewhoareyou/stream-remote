@@ -216,9 +216,11 @@ class VoiceActivity : Activity() {
         phase = Phase.LISTENING
         status.text = "Listening → ${host.label}"
         // Tapping a zone IS the deliberate act — arm that host now so a
-        // task to it isn't refused as disarmed.
+        // task to it isn't refused as disarmed, and warm the pointer
+        // model while ASR runs so a VLM step doesn't pay the cold load.
         netExec.execute {
-            runCatching { RemoteClient.arm(this@VoiceActivity, host) }
+            runCatching { RemoteClient.arm(this@VoiceActivity, host,
+                                         warm = true) }
         }
         speech = SpeechHelper(this, object : SpeechHelper.Callback {
             override fun onReady() {
@@ -240,13 +242,22 @@ class VoiceActivity : Activity() {
                         this@VoiceActivity, text, p, zoneHost) }
                 }
                 when {
-                    p != null -> send(p, text)
                     NEGATION.containsMatchIn(text) -> {
                         // A negation must never reach the task agent:
                         // "don't pause" is a dropped utterance, not a task.
                         appendLog("· \"$text\" — ignored")
                         toIdle()
                     }
+                    p != null && p.title == null &&
+                        MID_NEGATION.containsMatchIn(text) -> {
+                        // A negated plain op ("pause please don't") is
+                        // dropped too — checked before the command runs.
+                        // Title ops are exempt: titles may legitimately
+                        // contain these words ("don't stop believing").
+                        appendLog("· \"$text\" — ignored")
+                        toIdle()
+                    }
+                    p != null -> send(p, text)
                     else -> sendTask(text)
                 }
             }
@@ -360,6 +371,9 @@ class VoiceActivity : Activity() {
         private const val CAPTURE_MS = 10_000L
         private val NEGATION = Regex(
             "^\\s*(don't|do not|dont|never mind|cancel|stop)\\b",
+            RegexOption.IGNORE_CASE)
+        private val MID_NEGATION = Regex(
+            "\\b(don't|do not|dont|never mind|cancel)\\b",
             RegexOption.IGNORE_CASE)
     }
 }

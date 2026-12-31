@@ -365,12 +365,17 @@ def _warm_model_inner(_hc) -> None:
 
 
 @app.post("/v1/arm")
-async def arm(login=Depends(auth)):
+async def arm(req: Request, login=Depends(auth)):
     global _armed_until
     if not login:
         return _err(401, "rejected", "unauthorized", "No valid identity.")
     _armed_until = time.time() + ARM_WINDOW_S
-    asyncio.get_running_loop().create_task(asyncio.to_thread(_warm_model))
+    # Only an arm tied to an imminent capture warms the model — the 45s
+    # heartbeat keeps the host armed without holding its VRAM hostage
+    # during button-only sessions.
+    if req.query_params.get("warm"):
+        asyncio.get_running_loop().create_task(
+            asyncio.to_thread(_warm_model))
     return {"status": "ok", "armed_until": _armed_until}
 
 
@@ -417,6 +422,15 @@ async def task(req: Request, login=Depends(auth)):
                 await proc.wait()
                 result = {"status": "unknown", "code": "timeout",
                           "message": "Agent timed out and was stopped."}
+            except asyncio.CancelledError:
+                # Same guarantee on handler cancellation (disconnect,
+                # shutdown): the child dies before the locks do.
+                proc.kill()
+                try:
+                    await asyncio.shield(proc.wait())
+                except asyncio.CancelledError:
+                    pass
+                raise
         except Exception as e:
             result = {"status": "unknown", "code": "agent_error",
                       "message": str(e)}

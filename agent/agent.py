@@ -67,6 +67,8 @@ _SPEND = {}
 def _finish(r):
     if _SPEND:
         r["timing_ms"] = {k: round(v * 1000) for k, v in _SPEND.items()}
+        r["timing_ms"]["elapsed"] = round(
+            (time.time() - (_TASK or 0)) * 1000)
     _transcript({"done": True, "result": r,
                  "elapsed": round(time.time() - (_TASK or 0), 1)})
     _progress(str(r.get("message") or ""))
@@ -383,11 +385,15 @@ def vlm_task(m, goal):
             cur_url = m.url()
             fresh = (next_shot is not None
                      and cur_url == next_shot_url
-                     and time.time() - next_shot_t < 4.0)
+                     and time.time() - next_shot_t < 2.0)
             if fresh:
                 shot = next_shot
             else:
                 shot = m.shot_b64()
+                # A navigation can complete during the capture itself —
+                # read the URL after it so the prompt names the page the
+                # model is actually looking at.
+                cur_url = m.url()
         except Exception as e:
             return _finish({"status": "unknown", "code": "shot_failed",
                             "message": f"Screenshot failed: {e}"})

@@ -1,5 +1,6 @@
 """SQLite request ledger: atomic reserve, replay-safe results, 24h retention."""
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -34,6 +35,7 @@ CREATE TABLE IF NOT EXISTS interactions (
     message   TEXT,
     attempts  INTEGER NOT NULL DEFAULT 0,
     feedback  TEXT,
+    source    TEXT,
     created   REAL NOT NULL,
     updated   REAL NOT NULL
 );
@@ -47,6 +49,19 @@ CREATE TABLE IF NOT EXISTS activity_buckets (
 
 _BUCKET_S = 900  # 15-minute activity buckets
 
+# Route-recall filler set: words ASR inserts/drops freely. Content words
+# — including articles and query terms — stay: they are what keeps
+# "play cats on youtube" from recalling "play dogs on youtube".
+_FILLER = {"please", "thanks", "thank", "hey", "ok", "okay", "just",
+           "um", "uh", "up", "would", "could"}
+
+_RECALL_MIN_JACCARD = 0.8
+
+
+def _words(phrase: str) -> set:
+    return {w for w in re.sub(r"[^a-z0-9 ]", " ", phrase.lower()).split()
+            if w not in _FILLER}
+
 
 def _bucket(ts: float) -> float:
     return ts - (ts % _BUCKET_S)
@@ -56,6 +71,11 @@ class Ledger:
     def __init__(self, path: str):
         self._conn = sqlite3.connect(path, check_same_thread=False)
         self._conn.executescript(_SCHEMA)
+        cols = {r[1] for r in
+                self._conn.execute("PRAGMA table_info(interactions)")}
+        if "source" not in cols:
+            self._conn.execute(
+                "ALTER TABLE interactions ADD COLUMN source TEXT")
         self._conn.commit()
         self._lock = threading.Lock()
 
@@ -105,6 +125,7 @@ class Ledger:
                            route: str = None, op: str = None,
                            request_id: str = None, status: str = None,
                            code: str = None, message: str = None,
+                           source: str = None,
                            attempt: bool = False):
         """Idempotent per-stage update of a single interaction row. A retry
         or cmd→task escalation with the same id bumps `attempts` instead of
@@ -113,8 +134,9 @@ class Ledger:
         with self._lock:
             self._conn.execute(
                 "INSERT INTO interactions (interaction_id, phrase, route, op,"
-                " request_id, status, code, message, attempts, created, updated)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                " request_id, status, code, message, attempts, source,"
+                " created, updated)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 " ON CONFLICT(interaction_id) DO UPDATE SET"
                 "  phrase=COALESCE(excluded.phrase, phrase),"
                 "  route=COALESCE(excluded.route, route),"
@@ -123,12 +145,13 @@ class Ledger:
                 "  status=COALESCE(excluded.status, status),"
                 "  code=COALESCE(excluded.code, code),"
                 "  message=COALESCE(excluded.message, message),"
+                "  source=COALESCE(excluded.source, source),"
                 "  attempts=attempts + ?,"
                 "  updated=excluded.updated",
                 (interaction_id,
                  phrase[:300] if phrase else None, route, op, request_id,
-                 status, code, message, 1 if attempt else 0, now, now,
-                 1 if attempt else 0))
+                 status, code, message, 1 if attempt else 0, source,
+                 now, now, 1 if attempt else 0))
             self._conn.commit()
 
     def set_feedback(self, interaction_id: str, verdict: str) -> bool:
@@ -136,8 +159,46 @@ class Ledger:
             cur = self._conn.execute(
                 "UPDATE interactions SET feedback=?, updated=? WHERE"
                 " interaction_id=?", (verdict, time.time(), interaction_id))
+            if verdict == "wrong" and cur.rowcount:
+                # A recalled route that failed poisons its source too —
+                # otherwise one bad recipe keeps resurfacing for a week.
+                self._conn.execute(
+                    "UPDATE interactions SET feedback='wrong', updated=?"
+                    " WHERE interaction_id=(SELECT source FROM interactions"
+                    " WHERE interaction_id=?)",
+                    (time.time(), interaction_id))
             self._conn.commit()
             return cur.rowcount > 0
+
+    def match_route(self, phrase: str, limit: int = 200):
+        """Recall a past task's resolved recipe for a similar phrase.
+        Only rows a deterministic route succeeded on and no feedback
+        condemned are templates; similarity is a Jaccard over content
+        words, tight enough that the variable slot (the query/title)
+        must itself match."""
+        target = _words(phrase)
+        if not target:
+            return None
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT interaction_id, phrase, route, op FROM interactions"
+                " WHERE status='ok' AND (feedback IS NULL OR feedback != 'wrong')"
+                " AND route LIKE 'task:%:%' AND phrase IS NOT NULL"
+                " ORDER BY created DESC LIMIT ?", (limit,)).fetchall()
+        best, best_score = None, 0.0
+        for iid, phr, route, op in rows:
+            words = _words(phr)
+            if not words:
+                continue
+            score = len(target & words) / len(target | words)
+            if score >= _RECALL_MIN_JACCARD and score > best_score:
+                parts = route.split(":")
+                if len(parts) == 3 and op:
+                    param = "q" if parts[2] in ("youtube_play", "search") \
+                        else "thing"
+                    best, best_score = (
+                        {"kind": parts[2], param: op, "src": iid}), score
+        return best
 
     def interactions_since(self, seconds: float):
         with self._lock:

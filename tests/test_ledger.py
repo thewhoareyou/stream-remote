@@ -77,6 +77,57 @@ class TestLedger(unittest.TestCase):
             self.ledger.interactions_since(60)[0]["feedback"], "wrong")
         self.assertFalse(self.ledger.set_feedback("g" * 36, "wrong"))
 
+    def test_match_route_recall(self):
+        src = "a" * 36
+        self.ledger.upsert_interaction(
+            src, phrase="open youtube and play elias orkowski",
+            route="task:router:youtube_play", op="elias orkowski",
+            status="ok", code="task_done")
+        # ASR drift — filler insertions drop out before comparison
+        hit = self.ledger.match_route("please open up youtube and play elias orkowski")
+        self.assertEqual(hit["kind"], "youtube_play")
+        self.assertEqual(hit["q"], "elias orkowski")
+        self.assertEqual(hit["src"], src)
+        # exact phrase also recalls
+        self.assertIsNotNone(
+            self.ledger.match_route("open youtube and play elias orkowski"))
+
+    def test_match_route_protects_query_slot(self):
+        self.ledger.upsert_interaction(
+            "a" * 36, phrase="play cats on youtube",
+            route="task:grammar:youtube_play", op="cats", status="ok")
+        # a different content word keeps similarity under threshold —
+        # the wrong video must never be recalled
+        self.assertIsNone(self.ledger.match_route("play dogs on youtube"))
+        self.assertIsNotNone(self.ledger.match_route("play the cats on youtube"))
+
+    def test_match_route_exclusions(self):
+        def add(iid, **kw):
+            self.ledger.upsert_interaction(iid, phrase="open reddit", **kw)
+        add("a" * 36, route="task:router:go_to", op="reddit", status="ok")
+        # pure-VLM rows carry no recipe
+        add("b" * 36, route="task", status="ok")
+        # failed routes never serve
+        add("c" * 36, route="task:router:go_to", op="reddit", status="unknown")
+        hit = self.ledger.match_route("open up reddit")
+        self.assertEqual(hit["src"], "a" * 36)
+        # feedback='wrong' poisons the template
+        self.ledger.set_feedback("a" * 36, "wrong")
+        self.assertIsNone(self.ledger.match_route("open up reddit"))
+
+    def test_feedback_poisons_recall_source(self):
+        self.ledger.upsert_interaction(
+            "a" * 36, phrase="open reddit", route="task:router:go_to",
+            op="reddit", status="ok")
+        self.ledger.upsert_interaction(
+            "b" * 36, phrase="open up reddit", route="task:recall:go_to",
+            op="reddit", status="ok", source="a" * 36)
+        self.ledger.set_feedback("b" * 36, "wrong")
+        rows = {r["interaction_id"]: r
+                for r in self.ledger.interactions_since(60)}
+        self.assertEqual(rows["a" * 36]["feedback"], "wrong")
+        self.assertIsNone(self.ledger.match_route("open up reddit"))
+
     def test_activity_buckets(self):
         self.ledger.bump_activity("command")
         self.ledger.bump_activity("command")

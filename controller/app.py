@@ -495,6 +495,12 @@ async def task(req: Request, login=Depends(auth)):
     env = dict(os.environ)
     if interaction:
         env["STREAM_REMOTE_INTERACTION"] = interaction
+    # Route memory: a similar past utterance's proven recipe is passed to
+    # the agent as a hint — a free deterministic hit before the model
+    # router spends a call on it.
+    hint = ledger.match_route(_redact(text.strip()))
+    if hint:
+        env["STREAM_REMOTE_ROUTE_HINT"] = json.dumps(hint)
     # Both locks held for the whole run: the agent and a deterministic
     # command would otherwise drive the same managed browser at once.
     async with _task_busy, _busy:
@@ -527,9 +533,21 @@ async def task(req: Request, login=Depends(auth)):
             result = {"status": "unknown", "code": "agent_error",
                       "message": str(e)}
     if interaction:
+        # Record HOW the task resolved — grammar/recall/router/vlm — so
+        # the route can be recalled for future paraphrases, and a 'wrong'
+        # verdict propagates back to the source recipe.
+        route, op = "task", None
+        resolved = result.get("resolved")
+        if isinstance(resolved, dict) and result.get("status") == "ok":
+            intent = resolved.get("intent") or {}
+            kind = intent.get("kind")
+            if kind:
+                route = f"task:{resolved.get('via', 'vlm')}:{kind}"
+                op = intent.get("q") or intent.get("thing")
         ledger.upsert_interaction(
             interaction, status=result.get("status", "unknown"),
-            code=result.get("code"), message=result.get("message"))
+            code=result.get("code"), message=result.get("message"),
+            route=route, op=op, source=result.get("recalled"))
     return JSONResponse(status_code=200, content={
         "status": result.get("status", "unknown"),
         "code": result.get("code", ""),

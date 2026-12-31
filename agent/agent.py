@@ -310,24 +310,12 @@ expand, or guess content; never output actions, keys, or coordinates;
 when unsure, answer task."""
 
 
-def classify_intent(text):
-    """Small-model fuzzy route: on a grammar miss, the local model maps
-    the utterance into the FIXED intent enum only — it can never invent
-    an action. Anything odd falls through to the VLM tier unchanged."""
-    try:
-        out = ollama_chat([
-            {"role": "system", "content": CLASSIFY_SYS},
-            {"role": "user", "content": text}])
-        d = json.loads(out.strip()
-                       .removeprefix("```json").removesuffix("```")
-                       .strip())
-    except Exception:
-        return None
+def _valid_intent(d):
+    """Shape-check an intent dict from an untrusted source (model output
+    or the controller's recall hint). Returns a clean intent or None."""
     if not isinstance(d, dict):
         return None
     kind = d.get("kind")
-    if kind == "task":
-        return None
     if kind in ("youtube_play", "search"):
         v = d.get("q")
         if isinstance(v, str) and 0 < len(v) <= 120:
@@ -342,6 +330,39 @@ def classify_intent(text):
             if 0 < len(v) <= 80:
                 return {"kind": kind, "thing": v}
     return None
+
+
+def classify_intent(text):
+    """Small-model fuzzy route: on a grammar miss, the local model maps
+    the utterance into the FIXED intent enum only — it can never invent
+    an action. Anything odd falls through to the VLM tier unchanged."""
+    try:
+        out = ollama_chat([
+            {"role": "system", "content": CLASSIFY_SYS},
+            {"role": "user", "content": text}])
+        d = json.loads(out.strip()
+                       .removeprefix("```json").removesuffix("```")
+                       .strip())
+    except Exception:
+        return None
+    if isinstance(d, dict) and d.get("kind") == "task":
+        return None
+    return _valid_intent(d)
+
+
+def route_hint():
+    """Controller-supplied recall: a proven recipe from a similar past
+    utterance, plus the source interaction id so its feedback can be
+    traced back. Validated exactly like model output."""
+    raw = os.environ.get("STREAM_REMOTE_ROUTE_HINT")
+    if not raw:
+        return None, None
+    try:
+        d = json.loads(raw)
+    except Exception:
+        return None, None
+    src = d.pop("src", None) if isinstance(d, dict) else None
+    return _valid_intent(d), src if isinstance(src, str) else None
 
 
 # ---------- deterministic recipes ----------
@@ -596,7 +617,16 @@ def run(text):
     _TASK = int(time.time())
     m = Marionette()
     m.switch_content_tab()
+    via, recalled = None, None
     intent = intents.parse(text)
+    if intent:
+        via = "grammar"
+    else:
+        # Route memory: the controller's ledger may already know this
+        # paraphrase — a proven recipe costs nothing to reuse.
+        intent, recalled = route_hint()
+        if intent:
+            via = "recall"
     if intent is None:
         # Grammar missed — the small model gets one shot at mapping the
         # utterance to a fixed intent before the VLM tier pays real
@@ -604,8 +634,15 @@ def run(text):
         # step would have, so it's never slower than today.
         _progress("routing request")
         intent = classify_intent(text)
+        via = "router" if intent else None
     r = try_intent(m, intent) if intent else None
     if r is not None:
+        # Echo the resolution so the ledger can recall this route for
+        # future paraphrases (and trace feedback back to its source).
+        if intent:
+            r["resolved"] = {"via": via, "intent": intent}
+        if recalled:
+            r["recalled"] = recalled
         _finish(r)
         return r
     return vlm_task(m, text)

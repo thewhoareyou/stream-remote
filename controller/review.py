@@ -232,10 +232,12 @@ def group_interactions(rows: list[dict], phrase_key: dict = None) -> list[dict]:
     grouping. Immediate repetitions — same key within 10 minutes —
     collapse into one episode."""
     groups = defaultdict(list)
+    row_cluster = {}
     for r in rows:
         phr = (r.get("phrase") or "").lower().strip()[:80]
         if phrase_key and phr in phrase_key:
             key = ("cluster", phrase_key[phr])
+            row_cluster[id(r)] = phrase_key[phr]
         else:
             key = ("literal", r.get("route") or "unrouted",
                    r.get("op") or "", phr)
@@ -268,6 +270,7 @@ def group_interactions(rows: list[dict], phrase_key: dict = None) -> list[dict]:
                          for r in ep],
             "user_corrections": sum(
                 1 for r in ep if r.get("feedback") == "wrong"),
+            "cluster": row_cluster.get(id(r0)),
             "first": r0.get("created"),
         })
     return out

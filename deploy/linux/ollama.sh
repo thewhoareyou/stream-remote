@@ -14,6 +14,9 @@
 # Ollama itself; a CUDA-capable card just works, CPU-only runs slower.
 set -euo pipefail
 MODEL="${1:-ahmadwaqar/holo-3.1:4b}"
+# Small embed model the off-hours reviewer uses for semantic episode
+# clustering (~274MB, only resident during a review run).
+EMBED_MODEL="${2:-nomic-embed-text}"
 KEEP_ALIVE="${OLLAMA_KEEP_ALIVE:-10m}"
 CTX="${OLLAMA_CONTEXT_LENGTH:-4096}"
 PORT="${OLLAMA_PORT:-11434}"
@@ -66,6 +69,7 @@ curl -sf -m 5 "http://127.0.0.1:$PORT/api/version" >/dev/null
 
 echo "-> pulling $MODEL (may take a while on first install)"
 OLLAMA_HOST="127.0.0.1:$PORT" "$DEST/bin/ollama" pull "$MODEL"
+OLLAMA_HOST="127.0.0.1:$PORT" "$DEST/bin/ollama" pull "$EMBED_MODEL"
 
 # The user slice must outlive the login session for the service to
 # survive reboots; linger is a root flag we cannot set ourselves.
@@ -75,5 +79,6 @@ if [ "$(loginctl show-user "$USER" -p Linger 2>/dev/null | cut -d= -f2)" != "yes
 fi
 
 echo "-> ollama serving $MODEL on 127.0.0.1:$PORT"
-echo "   stream-remote reads STREAM_REMOTE_OLLAMA (default this URL) and"
-echo "   STREAM_REMOTE_MODEL (default $MODEL) — no env needed for defaults."
+echo "   stream-remote reads STREAM_REMOTE_OLLAMA (default this URL),"
+echo "   STREAM_REMOTE_MODEL (default $MODEL) and STREAM_REMOTE_EMBED_MODEL"
+echo "   (default $EMBED_MODEL) — no env needed for defaults."

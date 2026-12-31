@@ -65,6 +65,50 @@ class TestGrouping(unittest.TestCase):
         ]
         self.assertEqual(len(review.group_interactions(rows)), 2)
 
+    def test_cluster_merges_paraphrases_across_routes(self):
+        t = time.time()
+        rows = [
+            {"interaction_id": "i1", "phrase": "skip the ad",
+             "route": "cmd:skip_ad", "op": "skip_ad", "status": "ok",
+             "code": "skipped", "message": "", "attempts": 1,
+             "feedback": None, "created": t - 100},
+            # same goal via a different route — one episode
+            {"interaction_id": "i2", "phrase": "get rid of this commercial",
+             "route": "task", "op": None, "status": "unknown",
+             "code": "stuck", "message": "", "attempts": 1,
+             "feedback": "wrong", "created": t},
+            # unrelated goal stays separate
+            {"interaction_id": "i3", "phrase": "pause",
+             "route": "cmd:pause", "op": "pause", "status": "ok",
+             "code": "paused", "message": "", "attempts": 1,
+             "feedback": None, "created": t},
+        ]
+        pk = {"skip the ad": "c0", "get rid of this commercial": "c0"}
+        eps = review.group_interactions(rows, pk)
+        self.assertEqual(len(eps), 2)
+        merged = next(e for e in eps if e["episode_size"] == 2)
+        self.assertEqual(set(merged["phrasings"]),
+                         {"skip the ad", "get rid of this commercial"})
+        self.assertEqual(merged["user_corrections"], 1)
+        self.assertIn("cmd:skip_ad", merged["routes"])
+        # no phrase_key -> literal grouping, unchanged behavior
+        self.assertEqual(len(review.group_interactions(rows)), 3)
+
+
+class TestClustering(unittest.TestCase):
+    def test_cluster_phrases_single_linkage(self):
+        phrases = ["a", "b", "c", "d"]
+        vectors = [[1, 0], [0.99, 0.1], [0.98, 0.11], [0, 1]]
+        out = review.cluster_phrases(phrases, vectors, threshold=0.9)
+        self.assertEqual(out["a"], out["b"])
+        self.assertEqual(out["b"], out["c"])  # chained merge
+        self.assertNotEqual(out["a"], out["d"])
+
+    def test_cosine(self):
+        self.assertAlmostEqual(review._cosine([1, 0], [1, 0]), 1.0)
+        self.assertAlmostEqual(review._cosine([1, 0], [0, 1]), 0.0)
+        self.assertEqual(review._cosine([0, 0], [1, 0]), 0.0)
+
 
 class TestGates(unittest.TestCase):
     def test_all_gates_pass_when_idle_and_resourced(self):

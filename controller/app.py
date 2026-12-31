@@ -689,8 +689,8 @@ async def _review_loop():
     Never takes _busy/_task_busy — the probe is a read-only observe."""
     from review import (REVIEW_ENABLED, REVIEW_IDLE_S, REVIEW_LOOKBACK_S,
                         build_prompt, call_review_model, gates_ok,
-                        group_interactions, quiet_slot_hour,
-                        render_report)
+                        group_interactions, phrase_clusters,
+                        quiet_slot_hour, render_report)
     if not REVIEW_ENABLED:
         return
     ran_night = None
@@ -711,8 +711,11 @@ async def _review_loop():
             if not ok:
                 continue
             ran_night = night  # one attempt per night, empty or not
-            episodes = group_interactions(
-                ledger.interactions_since(REVIEW_LOOKBACK_S))
+            rows = ledger.interactions_since(REVIEW_LOOKBACK_S)
+            # Semantic clustering merges paraphrase families into one
+            # episode; an unavailable embed model falls back to literal
+            # phrase grouping.
+            episodes = group_interactions(rows, phrase_clusters(rows))
             if not episodes:
                 continue  # empty nights are skipped, no report
             out = await asyncio.to_thread(

@@ -25,6 +25,10 @@ REVIEW_LOOKBACK_S = float(
 REVIEW_MODEL = os.environ.get(
     "STREAM_REMOTE_REVIEW_MODEL",
     os.environ.get("STREAM_REMOTE_MODEL", "ahmadwaqar/holo-3.1:4b"))
+EMBED_MODEL = os.environ.get(
+    "STREAM_REMOTE_EMBED_MODEL", "nomic-embed-text")
+EMBED_THRESHOLD = float(
+    os.environ.get("STREAM_REMOTE_EMBED_THRESHOLD", "0.85"))
 REVIEW_MIN_RAM_MB = int(
     os.environ.get("STREAM_REMOTE_REVIEW_MIN_RAM_MB", "2500"))
 REVIEW_MAX_GPU_USED_MB = int(
@@ -112,16 +116,109 @@ def gpu_stats() -> tuple[int, int] | None:
         return None
 
 
-def group_interactions(rows: list[dict]) -> list[dict]:
-    """Group by (route, op, normalized phrase). Immediate repetitions —
-    same key within 10 minutes — collapse into one episode."""
+def _ollama_embed(inputs: list[str]) -> list[list[float]] | None:
+    """Embed a batch of short phrases. Tries /api/embed; falls back to
+    per-phrase /api/embeddings for older servers. None on any failure —
+    callers degrade to literal grouping."""
+    m = re.match(r"(https?)://([^/:]+)(?::(\d+))?", OLLAMA_URL)
+    if not m or not inputs:
+        return None
+    conn = (http.client.HTTPSConnection if m.group(1) == "https"
+            else http.client.HTTPConnection)(
+        m.group(2), int(m.group(3) or 443), timeout=120)
+
+    def post(path, payload):
+        body = json.dumps(payload).encode()
+        conn.putrequest("POST", path, skip_host=True)
+        conn.putheader("Host", "localhost:11434")
+        conn.putheader("Content-Type", "application/json")
+        conn.putheader("Content-Length", str(len(body)))
+        conn.endheaders(body)
+        resp = conn.getresponse()
+        data = resp.read()
+        if resp.status != 200:
+            raise RuntimeError(f"ollama {resp.status}")
+        return json.loads(data)
+
+    try:
+        out = post("/api/embed",
+                   {"model": EMBED_MODEL, "input": inputs})
+        return out["embeddings"]
+    except Exception:
+        try:
+            return [post("/api/embeddings",
+                         {"model": EMBED_MODEL, "prompt": s})["embedding"]
+                    for s in inputs]
+        except Exception:
+            return None
+    finally:
+        conn.close()
+
+
+def _cosine(a: list[float], b: list[float]) -> float:
+    dot = na = nb = 0.0
+    for x, y in zip(a, b):
+        dot += x * y
+        na += x * x
+        nb += y * y
+    return dot / ((na * nb) ** 0.5) if na and nb else 0.0
+
+
+def cluster_phrases(phrases: list[str], vectors: list[list[float]],
+                    threshold: float = EMBED_THRESHOLD) -> dict:
+    """Single-linkage clusters over phrase embeddings -> {phrase: cid}.
+    Pure function — tests inject synthetic vectors."""
+    parent = list(range(len(phrases)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i in range(len(vectors)):
+        for j in range(i + 1, len(vectors)):
+            if _cosine(vectors[i], vectors[j]) >= threshold:
+                pi, pj = find(i), find(j)
+                if pi != pj:
+                    parent[pj] = pi
+    out = {}
+    for i, phr in enumerate(phrases):
+        out[phr] = f"c{find(i)}"
+    return out
+
+
+def phrase_clusters(rows: list[dict]) -> dict | None:
+    """phrase -> cluster id for every distinct phrase in the window,
+    or None when the embed model is unavailable (literal grouping)."""
+    phrases = sorted({
+        (r.get("phrase") or "").lower().strip()[:80]
+        for r in rows if r.get("phrase")})
+    if not phrases:
+        return None
+    vectors = _ollama_embed(phrases)
+    if not vectors or len(vectors) != len(phrases):
+        return None
+    return cluster_phrases(phrases, vectors)
+
+
+def group_interactions(rows: list[dict], phrase_key: dict = None) -> list[dict]:
+    """Group interactions into episodes. Phrases present in phrase_key
+    (semantic clusters) group by GOAL — paraphrases across routes and
+    ops merge; rows without a cluster keep literal (route, op, phrase)
+    grouping. Immediate repetitions — same key within 10 minutes —
+    collapse into one episode."""
     groups = defaultdict(list)
     for r in rows:
-        key = (r.get("route") or "unrouted", r.get("op") or "",
-               (r.get("phrase") or "").lower().strip()[:80])
+        phr = (r.get("phrase") or "").lower().strip()[:80]
+        if phrase_key and phr in phrase_key:
+            key = ("cluster", phrase_key[phr])
+        else:
+            key = ("literal", r.get("route") or "unrouted",
+                   r.get("op") or "", phr)
         groups[key].append(r)
     episodes = []
-    for (route, op, phrase), items in groups.items():
+    for items in groups.values():
         items.sort(key=lambda r: r["created"])
         ep, last = [items[0]], items[0]["created"]
         for r in items[1:]:
@@ -139,6 +236,9 @@ def group_interactions(rows: list[dict]) -> list[dict]:
             "episode_size": len(ep),
             "route": r0.get("route"), "op": r0.get("op"),
             "phrase": r0.get("phrase"),
+            "phrasings": sorted({(r.get("phrase") or "") for r in ep}),
+            "routes": sorted({(r.get("route") or "") for r in ep}),
+            "ops": sorted({(r.get("op") or "") for r in ep}),
             "interaction_ids": [r["interaction_id"] for r in ep],
             "attempts": sum(r.get("attempts") or 0 for r in ep),
             "statuses": [f"{r.get('status')}:{r.get('code') or ''}"
@@ -232,7 +332,8 @@ def render_report(episodes: list[dict], model_out: str | None) -> str:
     lines.append("")
     lines.append("## Episodes")
     for e in episodes:
-        lines.append(f"- {e['phrase'] or '(no phrase)'} "
+        phrasings = e.get("phrasings") or [e["phrase"] or "(no phrase)"]
+        lines.append(f"- {' / '.join(p or '?' for p in phrasings)} "
                      f"[{e['route']}/{e['op'] or '-'}] "
                      f"x{e['episode_size']} "
                      f"statuses={e['statuses']} "

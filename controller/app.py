@@ -142,50 +142,52 @@ def _resolve_title(spoken: str):
 def _validate(body):
     """Schema-lite validation (unknown fields, ranges, required args)."""
     if not isinstance(body, dict):
-        return "not an object"
+        return ("invalid", "not an object")
     allowed = {"id", "sent_at", "op", "title", "seconds", "points"}
     extra = set(body) - allowed
     if extra:
-        return f"unknown fields: {sorted(extra)}"
+        return ("invalid", f"unknown fields: {sorted(extra)}")
     rid = body.get("id")
     if not isinstance(rid, str) or not re.fullmatch(
             r"[0-9a-fA-F-]{36}", rid or ""):
-        return "id must be a uuid"
+        return ("invalid", "id must be a uuid")
     op = body.get("op")
     if op not in VALID_OPS:
-        return "unknown op"
+        return ("invalid", "unknown op")
     has_title = "title" in body
     has_seconds = "seconds" in body
     has_points = "points" in body
     if op in ("watch", "details"):
         if not has_title or _resolve_title(body["title"]) is None:
-            return (f"'{body.get('title')}' is not in the host catalog "
-                    "— say 'play <title> on youtube' instead, or add it "
-                    "to contracts/catalog.json")
+            return ("unknown_title",
+                    f"'{body.get('title')}' is not in the host catalog "
+                    "— trying the task agent. (say 'play <title> on "
+                    "youtube' for the fast path, or add it to "
+                    "contracts/catalog.json)")
         if has_seconds or has_points:
-            return "unexpected argument"
+            return ("invalid", "unexpected argument")
     elif op == "seek":
         if body.get("seconds") not in (-30, -10, 10, 30):
-            return "seconds must be one of -30,-10,10,30"
+            return ("invalid", "seconds must be one of -30,-10,10,30")
         if has_title or has_points:
-            return "unexpected argument"
+            return ("invalid", "unexpected argument")
     elif op == "volume_step":
         if body.get("points") not in (-10, 10):
-            return "points must be -10 or 10"
+            return ("invalid", "points must be -10 or 10")
         if has_title or has_seconds:
-            return "unexpected argument"
+            return ("invalid", "unexpected argument")
     else:  # no-arg ops
         if has_title or has_seconds or has_points:
-            return "unexpected argument"
+            return ("invalid", "unexpected argument")
     sent = body.get("sent_at")
     if not isinstance(sent, str):
-        return "sent_at missing"
+        return ("invalid", "sent_at missing")
     try:
         t = datetime.fromisoformat(sent.replace("Z", "+00:00")).timestamp()
     except Exception:
-        return "sent_at unparsable"
+        return ("invalid", "sent_at unparsable")
     if not (-FUTURE_SKEW <= time.time() - t <= FRESH_WINDOW):
-        return "stale request"
+        return ("stale", "stale request")
     return None
 
 
@@ -221,7 +223,7 @@ async def commands(req: Request, login=Depends(auth)):
 
     problem = _validate(body)
     if problem:
-        return _err(422, "rejected", "invalid", problem)
+        return _err(422, "rejected", problem[0], problem[1])
 
     # Ledger: replay/ID-conflict semantics
     res = ledger.reserve(body["id"], body)

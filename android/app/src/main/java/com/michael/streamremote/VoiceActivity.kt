@@ -240,7 +240,7 @@ class VoiceActivity : Activity() {
                         this@VoiceActivity, text, p, zoneHost) }
                 }
                 when {
-                    p != null -> send(p)
+                    p != null -> send(p, text)
                     NEGATION.containsMatchIn(text) -> {
                         // A negation must never reach the task agent:
                         // "don't pause" is a dropped utterance, not a task.
@@ -265,13 +265,25 @@ class VoiceActivity : Activity() {
         handler.postDelayed(stopper, CAPTURE_MS)
     }
 
-    private fun send(p: PhraseTable.Parsed) {
+    private fun send(p: PhraseTable.Parsed, text: String? = null) {
         phase = Phase.SENDING
         spinner.visibility = View.VISIBLE
         executor.execute {
             val reply = runCatching { RemoteClient.command(this, p, zoneHost) }
                 .getOrDefault(RemoteClient.Reply.Offline)
             runOnUiThread {
+                // unknown_title = deterministic path can't take it, but
+                // the request is legitimate — hand the ORIGINAL words to
+                // the task agent instead of failing dead. Arming still
+                // gates the escalation the same as any other task.
+                if (reply is RemoteClient.Reply.Done
+                        && reply.outcome.code == "unknown_title"
+                        && text != null) {
+                    appendLog("→ not in catalog — asking the agent"
+                        + " · $engineTag")
+                    sendTask(text)
+                    return@runOnUiThread
+                }
                 spinner.visibility = View.GONE
                 val line = when (reply) {
                     is RemoteClient.Reply.Done ->

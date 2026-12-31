@@ -1,7 +1,7 @@
 # stream-remote
 
 **Point your phone at a computer and tell it what to do.** "Pause."
-"Watch Bluey." "Play Taskmaster on YouTube." Buttons for the everyday
+"Watch The Office." "Play MrBeast on YouTube." Buttons for the everyday
 stuff, your voice for everything else — and it verifies each action
 actually landed instead of just hoping.
 

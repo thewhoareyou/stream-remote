@@ -51,32 +51,36 @@ CREATE TABLE IF NOT EXISTS activity_buckets (
 _BUCKET_S = 900  # 15-minute activity buckets
 
 # Route-recall filler set: words ASR inserts/drops freely. Content words
-# — including articles and query terms — stay: recall requires the full
-# content-word set to match exactly, so the variable slot (query, title,
-# episode number) can never be replayed from a different request.
+# — including articles and query terms — stay: recall requires the
+# content-word SEQUENCE to match exactly (order included — "season 1
+# episode 2" and "season 2 episode 1" are different requests), so the
+# variable slot can never be replayed from a different request.
 _FILLER = {"please", "thanks", "thank", "hey", "ok", "okay", "just",
            "um", "uh", "up", "would", "could"}
 
 # A negated utterance is never a request to act. Leading drops match the
 # phone's own guard; mid-phrase forms catch what it passes through —
 # "could you not play X", "please do not pause". The bare words
-# "not"/"dont" only count after a modal or pronoun so titles containing
-# them survive ("play not like us", "play dont stop believin").
+# "not"/"dont"/"don't" only count after a modal or pronoun so titles
+# containing them survive ("play not like us", "play don't stop
+# believin", "play dont stop believin").
 _NEGATED = re.compile(
     r"^\s*(?:don't|do not|dont|never mind|cancel|stop)\b"
-    r"|\b(?:do not|don't|never mind|cancel)\b"
+    r"|\b(?:do not|never mind|cancel)\b"
     r"|\b(?:do|does|did|would|could|can|should|please|you|i)\s+"
-    r"(?:not|dont)\b",
+    r"(?:not|dont|don't)\b",
     re.I)
 
 
 def negated(phrase: str) -> bool:
+    # Typed/pasted input can carry curly apostrophes ASR never emits.
+    phrase = phrase.replace("’", "'").replace("‘", "'")
     return bool(_NEGATED.search(phrase))
 
 
-def _words(phrase: str) -> set:
-    return {w for w in re.sub(r"[^a-z0-9 ]", " ", phrase.lower()).split()
-            if w not in _FILLER}
+def _tokens(phrase: str) -> list:
+    return [w for w in re.sub(r"[^a-z0-9 ]", " ", phrase.lower()).split()
+            if w not in _FILLER]
 
 
 def _bucket(ts: float) -> float:
@@ -195,15 +199,15 @@ class Ledger:
     def match_route(self, phrase: str, limit: int = 200):
         """Recall a past task's resolved recipe for this exact request.
         Templates: deterministic routes that succeeded and no feedback
-        condemned. The match is strict — every content word must be
-        identical after filler stripping — because the stored `op` is
-        replayed verbatim: 'bluey episode 2' must never serve episode
-        1's recipe, and 'do not play bluey' must never serve a play.
-        Similar-but-different phrasing falls through to the model
+        condemned. The match is strict — the content-word SEQUENCE must
+        be identical after filler stripping — because the stored `op`
+        is replayed verbatim: 'season 1 episode 2' must never serve
+        'season 2 episode 1's recipe, and 'do not play bluey' must
+        never serve a play. Any rewording falls through to the model
         router, which parses the CURRENT utterance's arguments."""
         if negated(phrase):
             return None
-        target = _words(phrase)
+        target = _tokens(phrase)
         if not target:
             return None
         with self._lock:
@@ -213,7 +217,7 @@ class Ledger:
                 " AND route LIKE 'task:%:%' AND phrase IS NOT NULL"
                 " ORDER BY created DESC LIMIT ?", (limit,)).fetchall()
         for iid, phr, route, op in rows:
-            if _words(phr) != target:
+            if _tokens(phr) != target:
                 continue
             parts = route.split(":")
             if len(parts) == 3 and op:
@@ -224,16 +228,16 @@ class Ledger:
 
     def purge_phrases(self):
         """Utterance logging was opted out after data accumulated —
-        strip every stored phrase, task ops (query slices derived from
-        the phrase), and the raw utterance log. Counts, routes and
-        statuses stay; the wording does not. Command ops stay too —
-        they're enum values, not transcript."""
+        strip every stored phrase, task ops/messages (free-form text
+        that can echo the transcript), and the raw utterance log.
+        Counts, routes and statuses stay; the wording does not. Command
+        rows keep op and message — they're enum/template values."""
         with self._lock:
             self._conn.execute(
                 "UPDATE interactions SET phrase=NULL"
                 " WHERE phrase IS NOT NULL")
             self._conn.execute(
-                "UPDATE interactions SET op=NULL"
+                "UPDATE interactions SET op=NULL, message=NULL"
                 " WHERE route LIKE 'task%'")
             self._conn.execute("DELETE FROM utterances")
             self._conn.commit()

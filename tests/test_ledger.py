@@ -115,6 +115,21 @@ class TestLedger(unittest.TestCase):
         self.assertIsNotNone(self.ledger.match_route(
             "play bluey season 1 episode 1 on youtube"))
 
+    def test_match_route_preserves_word_order(self):
+        # The follow-up review's case: "season 1 episode 2" and
+        # "season 2 episode 1" share the same word MULTISET — only
+        # ordered comparison separates them.
+        self.ledger.upsert_interaction(
+            "a" * 36, phrase="play bluey season 1 episode 2 on youtube",
+            route="task:grammar:youtube_play",
+            op="bluey season 1 episode 2", status="ok")
+        self.assertIsNone(self.ledger.match_route(
+            "on youtube play bluey season 2 episode 1"))
+        # reordered same-meaning phrasing also misses — falls through
+        # to the router, which parses the current args
+        self.assertIsNone(self.ledger.match_route(
+            "on youtube play bluey season 1 episode 2"))
+
     def test_match_route_rejects_negations(self):
         self.ledger.upsert_interaction(
             "a" * 36, phrase="play bluey on youtube",
@@ -125,13 +140,29 @@ class TestLedger(unittest.TestCase):
                     "never mind play bluey on youtube",
                     "cancel play bluey on youtube"):
             self.assertIsNone(self.ledger.match_route(phr), phr)
-        # titles containing "not" are not negations
+        # titles containing "not"/"dont"/"don't" are not negations
         self.ledger.upsert_interaction(
             "b" * 36, phrase="play not like us on youtube",
             route="task:grammar:youtube_play", op="not like us",
             status="ok")
         self.assertIsNotNone(
             self.ledger.match_route("play not like us on youtube"))
+        self.assertIsNone(self.ledger.match_route(
+            "play dont stop believin on youtube"))
+        self.assertIsNone(self.ledger.match_route(
+            "play don't stop believin on youtube"))
+        # typed input with a curly apostrophe still negates
+        self.assertIsNone(
+            self.ledger.match_route("please don’t play bluey"))
+
+    def test_negated_title_titles_and_commands(self):
+        from ledger import negated
+        for t, want in (
+                ("please don’t pause", True),   # curly apostrophe
+                ("play don't stop believin on youtube", False),
+                ("i don't want that playing", True),
+                ("could you not play bluey", True)):
+            self.assertEqual(negated(t), want, t)
 
     def test_match_route_exclusions(self):
         def add(iid, **kw):

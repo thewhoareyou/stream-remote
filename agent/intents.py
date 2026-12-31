@@ -30,22 +30,26 @@ _SEARCH = (
     re.compile(r"find\s+(?:the\s+)?(.+?)\s+(?:website|site)$", re.I),
     re.compile(r"(?:google|look up|look for)\s+(.+)$", re.I),
 )
-_OPEN = re.compile(r"(?:open|launch|start)\s+(.+)$", re.I)
+_OPEN = re.compile(r"(?:open|launch|start)\s+(?:up\s+)?(.+)$", re.I)
 _GO_TO = re.compile(r"(?:go to|visit|browse to)\s+(.+)$", re.I)
 _DEVIN = (re.compile(r"\bdevin\b", re.I),
           re.compile(r"\b(?:conversation|session|thread)\b", re.I))
 _SITE_TAIL = re.compile(r"\s+(?:website|site)$", re.I)
 
-# Filler ASR inserts that must not break a pattern: "PLEASE play".
-# "up" is NOT filler — stripping it broke "look up X"; "open up
-# youtube" is tolerated by the _YT pattern itself. Articles also
-# stay — they carry meaning inside titles ("the a team" != "team").
-_FILLER = re.compile(
-    r"\b(?:please|kindly|just|actually|basically|hey|um|uh)\b", re.I)
+# Fillers are stripped at the EDGES only — "please play X", "hey play
+# X", "play X please". Stripping mid-phrase removed words that live
+# inside titles ("play hey jude" lost its "hey"; "look up" broke).
+# Words inside the captured span are always preserved verbatim.
+_LEAD_FILLER = re.compile(
+    r"^(?:\s*(?:please|kindly|just|actually|basically|hey|um|uh)\b)+",
+    re.I)
+_TAIL_FILLER = re.compile(
+    r"(?:\s+(?:please|thanks|thank you|kindly|ok|okay))+\s*$", re.I)
 
 
 def _norm(t):
-    return re.sub(r"\s+", " ", _FILLER.sub(" ", t)).strip()
+    t = _LEAD_FILLER.sub("", t.strip())
+    return re.sub(r"\s+", " ", _TAIL_FILLER.sub("", t)).strip()
 
 
 def _clean(q):

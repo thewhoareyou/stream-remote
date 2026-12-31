@@ -26,7 +26,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from bridge import Bridge
-from ledger import Ledger
+from ledger import Ledger, negated
 
 SOCK = os.environ.get(
     "STREAM_REMOTE_SOCK",
@@ -472,7 +472,7 @@ async def task(req: Request, login=Depends(auth)):
     # drops leading negations itself, but paraphrases like "could you
     # not play X" pass its guard and must die here, before recall or
     # the VLM can turn them into an action.
-    if ledger.negated(text):
+    if negated(text):
         if interaction:
             ledger.upsert_interaction(
                 interaction,
@@ -488,11 +488,11 @@ async def task(req: Request, login=Depends(auth)):
         return _err(409, "rejected", "busy",
                     "Another operation is in flight.")
 
-    # The managed-browser requirement depends on the host: bridge
-    # installs need the extension up before the agent can drive;
-    # agent-personality Linux hosts still get their marionette Firefox
-    # launched (the worker's own connect retry covers startup);
-    # macOS has no managed browser at all.
+    # The managed-browser requirement exists only on bridge hosts —
+    # the extension must be up before the agent can drive. Agent and
+    # macOS installs use a manually configured browser (see
+    # deploy/linux/install.sh); launching the managed build would be
+    # wrong there, and the worker's connect retry covers startup.
     if _media_capable():
         if not bridge.connected:
             await _launch_browser()
@@ -503,8 +503,6 @@ async def task(req: Request, login=Depends(auth)):
         if not bridge.connected:
             return _err(503, "unavailable", "browser_unavailable",
                         "Firefox is not connected to the controller.")
-    elif not _macos_backend():
-        await _launch_browser()
 
     global _last_activity
     _last_activity = time.time()
@@ -575,10 +573,11 @@ async def task(req: Request, login=Depends(auth)):
                     ledger.bump_activity("playback")
         ledger.upsert_interaction(
             interaction, status=result.get("status", "unknown"),
-            code=result.get("code"), message=result.get("message"),
+            code=result.get("code"),
+            # task messages and ops are free-form model text — they
+            # can echo the transcript, so opted-out hosts store neither
+            message=result.get("message") if LOG_UTTERANCES else None,
             route=route,
-            # task ops are slices of the transcript (the resolved
-            # query) — opted-out hosts don't store them either
             op=op if LOG_UTTERANCES else None,
             source=result.get("recalled"))
     return JSONResponse(status_code=200, content={
@@ -702,14 +701,17 @@ REVIEW_DIR = os.path.join(
     "stream-remote", "review")
 
 # Utterance logging was opted out — delete what accumulated while it
-# was on: stored phrases, the raw utterance log, prior reports that
-# quote them.
+# was on: stored phrases, task ops/messages, the raw utterance log,
+# and every retained report that could quote them. Agent transcripts
+# live on tmpfs and vanish at reboot.
 if not LOG_UTTERANCES:
     ledger.purge_phrases()
-    try:
-        os.remove(os.path.join(REVIEW_DIR, "latest.md"))
-    except OSError:
-        pass
+    import glob
+    for p in glob.glob(os.path.join(REVIEW_DIR, "*.md")):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
 
 
 async def _player_state_probe():

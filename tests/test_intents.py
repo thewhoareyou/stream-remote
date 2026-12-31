@@ -61,6 +61,28 @@ class TestIntentOrdering(unittest.TestCase):
         self.assertEqual(intents.parse("open spotify")["kind"], "open")
         self.assertEqual(intents.parse("go to gmail")["kind"], "go_to")
 
+    def test_open_up_does_not_swallow_destination(self):
+        # "open up" is a phrasal verb — the destination must not keep
+        # the "up" (was: thing="up youtube" -> upyoutube.com)
+        r = intents.parse("open up youtube")
+        self.assertEqual(r["kind"], "open")
+        self.assertEqual(r["thing"], "youtube")
+        r = intents.parse("open up reddit")
+        self.assertEqual(r["thing"], "reddit")
+
+    def test_fillers_never_strip_inside_queries(self):
+        # mid-phrase fillers are title content — only the edges strip
+        r = intents.parse("play hey jude on youtube")
+        self.assertEqual(r["q"], "hey jude")
+        r = intents.parse("play dont stop believin on youtube")
+        self.assertEqual(r["q"], "dont stop believin")
+        r = intents.parse("look up flights to denver")
+        self.assertEqual(r["kind"], "search")
+        self.assertEqual(r["q"], "flights to denver")
+        # but leading/trailing fillers still normalise
+        r = intents.parse("please play cats on youtube please")
+        self.assertEqual(r["q"], "cats")
+
     def test_plain_text_returns_none(self):
         self.assertIsNone(intents.parse("how tall is the eiffel tower"))
 

@@ -247,6 +247,44 @@ class TestReport(unittest.TestCase):
         report = review.render_report(eps, two)
         self.assertIn("[routine] s2", report)
 
+    def test_routine_needs_distinct_sessions(self):
+        i1, i2 = "a" * 36, "b" * 36
+        # two ids in ONE episode = one session — not enough (the
+        # review's case: a routine built on a single corrected burst)
+        eps = [{"episode_size": 2, "route": "task", "op": None,
+                "phrase": "x", "interaction_ids": [i1, i2],
+                "attempts": 1, "statuses": ["ok:x", "ok:x"],
+                "user_corrections": 0, "first": 1.0}]
+        out = ('{"recommendations":[{"kind":"routine","summary":"s",'
+               '"evidence":["' + i1 + '","' + i2 + '"],'
+               '"proposed_change":"p","never":"n",'
+               '"disproof_test":"t"}]}')
+        report = review.render_report(eps, out)
+        self.assertIn("Held back", report)
+        # a corrected episode never counts toward a routine
+        eps[0]["user_corrections"] = 1
+        report = review.render_report(eps, out)
+        self.assertIn("Held back", report)
+        # citing the SAME id twice is one session
+        eps[0]["user_corrections"] = 0
+        dup = ('{"recommendations":[{"kind":"routine","summary":"s",'
+               '"evidence":["' + i1 + '","' + i1 + '"],'
+               '"proposed_change":"p","never":"n",'
+               '"disproof_test":"t"}]}')
+        report = review.render_report(eps, dup)
+        self.assertIn("Held back", report)
+        # two distinct successful sessions pass
+        eps.append({"episode_size": 1, "route": "task", "op": None,
+                    "phrase": "x", "interaction_ids": ["c" * 36],
+                    "attempts": 1, "statuses": ["ok:x"],
+                    "user_corrections": 0, "first": 2.0})
+        ok = ('{"recommendations":[{"kind":"routine","summary":"s",'
+              '"evidence":["' + i1 + '","' + "c" * 36 + '"],'
+              '"proposed_change":"p","never":"n",'
+              '"disproof_test":"t"}]}')
+        report = review.render_report(eps, ok)
+        self.assertIn("[routine] s", report)
+
 
 if __name__ == "__main__":
     unittest.main()

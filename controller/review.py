@@ -334,18 +334,18 @@ def call_review_model(prompt: str) -> str | None:
         conn.close()
 
 
-def _verify_evidence(rec: dict, valid_ids: set) -> tuple[list, int]:
+def _verify_evidence(rec: dict, valid_ids: set) -> tuple[list, set]:
     """Split a recommendation's evidence into reasons and interaction
     ids; ids the episodes don't contain are model confabulation —
-    dropped. Returns (kept items, verified-id count)."""
+    dropped. Returns (kept items, distinct verified-id set)."""
     uuidish = re.compile(r"^[0-9a-fA-F-]{36}$")
-    kept, verified = [], 0
+    kept, verified = [], set()
     for item in rec.get("evidence") or []:
         s = str(item)
         if uuidish.match(s):
             if s in valid_ids:
                 kept.append(s)
-                verified += 1
+                verified.add(s)
         else:
             kept.append(s)
     return kept, verified
@@ -359,6 +359,17 @@ def render_report(episodes: list[dict], model_out: str | None) -> str:
                      "night skipped.")
         return "\n".join(lines)
     valid_ids = {iid for e in episodes for iid in e["interaction_ids"]}
+    # Independent evidence for a routine = distinct EPISODES (sessions)
+    # that succeeded and were never user-corrected — two interactions
+    # in one episode is one session, and citing an id twice is one.
+    ep_of, good_eps = {}, set()
+    for idx, e in enumerate(episodes):
+        if (not e.get("user_corrections")
+                and any(str(s).startswith("ok")
+                        for s in e.get("statuses") or [])):
+            good_eps.add(idx)
+        for iid in e["interaction_ids"]:
+            ep_of[iid] = idx
     lines.append(f"Episodes reviewed: {len(episodes)} "
                  f"({sum(e['episode_size'] for e in episodes)} interactions)")
     lines.append("")
@@ -378,11 +389,16 @@ def render_report(episodes: list[dict], model_out: str | None) -> str:
                 if i >= MAX_RECS:
                     break
                 kept, verified = _verify_evidence(r, valid_ids)
-                # A routine is a standing recipe — one session's worth
-                # of evidence isn't enough to recommend automating it.
-                if r.get("kind") == "routine" and verified < 2:
-                    demoted.append(r.get("summary") or "(routine rec)")
-                    continue
+                # A routine is a standing recipe — it needs two
+                # DISTINCT successful sessions of evidence; citing the
+                # same id twice or corrected attempts doesn't count.
+                if r.get("kind") == "routine":
+                    sessions = {ep_of[i] for i in verified
+                                if ep_of.get(i) in good_eps}
+                    if len(sessions) < 2:
+                        demoted.append(
+                            r.get("summary") or "(routine rec)")
+                        continue
                 i += 1
                 lines.append(f"## {i}. [{r.get('kind','?')}] "
                              f"{r.get('summary','')}")

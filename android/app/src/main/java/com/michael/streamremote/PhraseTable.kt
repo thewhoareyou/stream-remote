@@ -75,6 +75,10 @@ object PhraseTable {
 
             s in setOf("next episode", "next") -> Parsed("next_episode")
             s in setOf("skip intro", "skip the intro") -> Parsed("skip_intro")
+            s in setOf(
+                "skip ad", "skip the ad", "skip ads", "skip the ads",
+                "skip this ad",
+            ) -> Parsed("skip_ad")
 
             // generic title ops — the host resolves the spoken title
             // against ITS catalog (incl. aliases); unknown titles come

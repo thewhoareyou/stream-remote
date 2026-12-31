@@ -51,4 +51,10 @@ class PhraseTableTest {
         assertEquals(30, PhraseTable.parse("forward 30 seconds")!!.seconds)
         assertEquals(-10, PhraseTable.parse("volume down")!!.points)
     }
+
+    @Test fun skipAd() {
+        assertEquals("skip_ad", PhraseTable.parse("skip the ad")!!.op)
+        assertEquals("skip_ad", PhraseTable.parse("skip ad")!!.op)
+        assertEquals("skip_ad", PhraseTable.parse("skip this ad")!!.op)
+    }
 }

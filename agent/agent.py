@@ -472,7 +472,10 @@ def vlm_task(m, goal):
                 v = ollama_chat([
                     {"role": "system", "content": VERIFY_SYS},
                     {"role": "user",
-                     "content": f"Goal: {goal}\nJust did: {json.dumps(act)}",
+                     # No "just did X" — knowing what was attempted
+                     # primes the model to agree. Judge goal vs frame
+                     # only.
+                     "content": f"Goal: {goal}",
                      "images": [shot2]}])
                 spend["verify"] += time.time() - tv
                 vv = json.loads(v.strip().removeprefix("```json")

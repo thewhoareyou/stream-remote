@@ -46,7 +46,7 @@ FUTURE_SKEW = 5.0
 
 NAV_OPS = {"watch", "details"}
 VALID_OPS = {"watch", "details", "pause", "resume", "seek",
-             "volume_step", "next_episode", "skip_intro"}
+             "volume_step", "next_episode", "skip_intro", "skip_ad"}
 
 # "bridge" hosts drive a managed Firefox; "agent" installs have no media
 # ops. Empty = bridge on Linux, macos on Mac (back-compat).

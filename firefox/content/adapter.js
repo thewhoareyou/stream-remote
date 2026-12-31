@@ -256,6 +256,28 @@ async function act(op, args) {
       message: "Control activated.", observed: {} };
   }
 
+  if (op === "skip_ad") {
+    // YouTube exposes the control in the DOM; the generic accessible-name
+    // fallback covers other players' skip buttons.
+    const sel = ".ytp-skip-ad-button, .ytp-ad-skip-button, " +
+      ".ytp-ad-skip-button-modern";
+    const btn = document.querySelector(sel) ||
+      byAccName(["skip ad", "skip ads", "skip"]);
+    if (!btn || !visible(btn))
+      return { status: "unsupported", code: "no_skip_control",
+        message: "No skippable ad is showing.", observed: obs() };
+    btn.click();
+    await new Promise((r) => setTimeout(r, 500));
+    const gone = !visible(btn) &&
+      ![...document.querySelectorAll(sel)].some(visible);
+    return gone
+      ? { status: "ok", code: "skipped",
+        message: "Ad skipped.", observed: obs() }
+      : { status: "unknown", code: "skip_unverified",
+        message: "Clicked skip; the ad may still be playing.",
+        observed: obs() };
+  }
+
   return { status: "rejected", code: "unknown_op",
     message: "Unsupported operation.", observed: {} };
 }

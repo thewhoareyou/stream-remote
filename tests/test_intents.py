@@ -92,6 +92,31 @@ class TestIntentOrdering(unittest.TestCase):
         r = intents.parse("please play cats on youtube please")
         self.assertEqual(r["q"], "cats")
 
+    def test_all_filler_titles_survive(self):
+        # The third review's case: a title made ONLY of politeness
+        # words was stripped entirely, leaving a bare playback frame
+        # that fell through to site guessing (youtubeandplay.com).
+        for t in ("open youtube and play thank you",
+                  "play thank you on youtube",
+                  "open youtube and play please please please"):
+            r = intents.parse(t)
+            self.assertEqual(r["kind"], "youtube_play", t)
+            self.assertNotEqual(r["q"], "", t)
+        self.assertEqual(
+            intents.parse("open youtube and play thank you")["q"],
+            "thank you")
+
+    def test_bare_playback_frame_needs_title_not_a_website(self):
+        # "open youtube and play" with the title eaten must ASK for it
+        # — never let the leftover reach generic site guessing.
+        for t in ("open youtube and play", "open youtube to play",
+                  "play on youtube", "watch on youtube"):
+            r = intents.parse(t)
+            self.assertEqual(r, {"kind": "needs_title"}, t)
+        # and a verb remnant can never slug-guess a domain
+        self.assertIsNone(intents.site_url("youtube and play"))
+        self.assertIsNone(intents.site_url("netflix and watch"))
+
     def test_plain_text_returns_none(self):
         self.assertIsNone(intents.parse("how tall is the eiffel tower"))
 

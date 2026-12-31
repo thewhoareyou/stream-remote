@@ -51,10 +51,8 @@ CREATE TABLE IF NOT EXISTS activity_buckets (
 _BUCKET_S = 900  # 15-minute activity buckets
 
 # Route-recall fillers strip ONLY at the edges of the phrase — leading
-# "please"/"hey" and trailing "please" are ASR padding, but the same
-# words inside the phrase are title content: "just dance" must never
-# recall "dance", and "play up" must never recall "play". Non-ASCII
-# word characters are kept: "猫" and "犬" are different requests.
+# "please"/"hey" and trailing "please" are ASR padding. Non-ASCII word
+# characters are kept: "猫" and "犬" are different requests.
 _LEAD_FILLER = {"please", "thanks", "thank", "hey", "ok", "okay", "um",
                 "uh", "just", "would", "could", "can", "you"}
 _TAIL_FILLER = {"please", "thanks", "thank", "you", "ok", "okay"}
@@ -79,14 +77,36 @@ def negated(phrase: str) -> bool:
     return bool(_NEGATED.search(phrase))
 
 
-def _tokens(phrase: str) -> list:
-    words = [w for w in
-             re.sub(r"[^\w ]", " ", phrase.lower()).split() if w != "_"]
-    while words and words[0] in _LEAD_FILLER:
-        words.pop(0)
-    while words and words[-1] in _TAIL_FILLER:
-        words.pop()
-    return words
+def _pairs(phrase: str) -> list:
+    """(normalized, raw) word pairs — alignment runs on the normalized
+    form, arg extraction returns the raw surface text so punctuation in
+    titles survives ("c++" stays "c++" when it becomes the new query)."""
+    out = []
+    for w in phrase.split():
+        n = re.sub(r"[^\w]", "", w.lower())
+        if n and n != "_":
+            out.append((n, w))
+    return out
+
+
+def _edge_strip(pairs: list) -> list:
+    pairs = list(pairs)
+    while pairs and pairs[0][0] in _LEAD_FILLER:
+        pairs.pop(0)
+    while pairs and pairs[-1][0] in _TAIL_FILLER:
+        pairs.pop()
+    return pairs
+
+
+def _slot(tokens: list, arg: list) -> list:
+    """Indices where arg appears contiguously in tokens; empty if the
+    stored op can't be located (ASR rewrote it, or filler-stripping
+    ate it — 'thank you' is all tail-filler words)."""
+    if not arg:
+        return []
+    n = len(arg)
+    return [i for i in range(len(tokens) - n + 1)
+            if tokens[i:i + n] == arg]
 
 
 def _bucket(ts: float) -> float:
@@ -203,19 +223,32 @@ class Ledger:
             return cur.rowcount > 0
 
     def match_route(self, phrase: str, limit: int = 200):
-        """Recall a past task's resolved recipe for this exact request.
-        Templates: deterministic routes that succeeded and no feedback
-        condemned. The match is strict — the content-word SEQUENCE must
-        be identical after filler stripping — because the stored `op`
-        is replayed verbatim: 'season 1 episode 2' must never serve
-        'season 2 episode 1's recipe, and 'do not play bluey' must
-        never serve a play. Any rewording falls through to the model
-        router, which parses the CURRENT utterance's arguments."""
+        """Recall a past task's resolved recipe for this request.
+
+        Replaying the stored `op` verbatim is unsafe — normalization
+        exists to collapse arg differences ("c++"/"c#" strip to the
+        same token; "thank you"/"you" both edge-strip away), so any
+        fuzzy match smuggles the OLD title into the NEW request.
+
+        Instead recall reuses only the operation: the stored op must
+        sit as a contiguous slot inside the stored phrase. The rest —
+        the command frame — must match the new utterance exactly
+        (edge-filler tolerant); the recipe then runs with the argument
+        extracted from the NEW words. An exact repeat (normalized) of
+        the whole phrase still replays the stored op — identical words
+        carry identical args. Anything else falls to the model router,
+        which parses the current utterance itself.
+        """
         if negated(phrase):
             return None
-        target = _tokens(phrase)
-        if not target:
+        new_pairs = _pairs(phrase)
+        if not new_pairs:
             return None
+        # Verbatim = whitespace and case only — a repeat replays the
+        # stored op. Punctuation stays significant: 'c++' != 'c#'.
+        new_verbatim = " ".join(phrase.lower().split())
+        new_core = _edge_strip(new_pairs)
+        new_core_norm = [n for n, _ in new_core]
         with self._lock:
             rows = self._conn.execute(
                 "SELECT interaction_id, phrase, route, op FROM interactions"
@@ -223,13 +256,30 @@ class Ledger:
                 " AND route LIKE 'task:%:%' AND phrase IS NOT NULL"
                 " ORDER BY created DESC LIMIT ?", (limit,)).fetchall()
         for iid, phr, route, op in rows:
-            if _tokens(phr) != target:
-                continue
             parts = route.split(":")
-            if len(parts) == 3 and op:
-                param = "q" if parts[2] in ("youtube_play", "search") \
-                    else "thing"
+            if len(parts) != 3 or not op:
+                continue
+            param = "q" if parts[2] in ("youtube_play", "search") \
+                else "thing"
+            if " ".join(phr.lower().split()) == new_verbatim:
                 return {"kind": parts[2], param: op, "src": iid}
+            st = [n for n, _ in _edge_strip(_pairs(phr))]
+            onorm = [n for n, _ in _pairs(op)]
+            slots = _slot(st, onorm)
+            if len(slots) != 1:
+                continue
+            i = slots[0]
+            pre, suf = st[:i], st[i + len(onorm):]
+            if not pre and not suf:
+                continue  # no frame — the whole stored phrase was arg
+            mid = len(new_core_norm) - len(pre) - len(suf)
+            if (mid < 1 or new_core_norm[:len(pre)] != pre
+                    or (suf and new_core_norm[-len(suf):] != suf)):
+                continue
+            arg = " ".join(
+                raw for _, raw in
+                new_core[len(pre):len(pre) + mid])
+            return {"kind": parts[2], param: arg, "src": iid}
         return None
 
     def purge_phrases(self):

@@ -111,8 +111,10 @@ class TestLedger(unittest.TestCase):
         self.ledger.upsert_interaction(
             "b" * 36, phrase="play 猫 on youtube",
             route="task:router:youtube_play", op="猫", status="ok")
-        self.assertIsNone(
-            self.ledger.match_route("play 犬 on youtube"))
+        # slot recall: the recipe is reused, the arg comes from the
+        # NEW utterance — "play 犬" yields q="犬", never "猫"
+        hit = self.ledger.match_route("play 犬 on youtube")
+        self.assertEqual(hit["q"], "犬")
         self.assertIsNotNone(
             self.ledger.match_route("play 猫 on youtube"))
 
@@ -120,22 +122,42 @@ class TestLedger(unittest.TestCase):
         self.ledger.upsert_interaction(
             "a" * 36, phrase="play cats on youtube",
             route="task:grammar:youtube_play", op="cats", status="ok")
-        # ANY content-word difference refuses the recall — the stored
-        # op is replayed verbatim, so near-misses must fall through to
-        # the model router, which parses THIS utterance's arguments.
-        self.assertIsNone(self.ledger.match_route("play dogs on youtube"))
-        self.assertIsNone(
-            self.ledger.match_route("play the cats on youtube"))
+        # The frame is reused but the op is NEVER replayed verbatim —
+        # the arg is extracted from THIS utterance's slot words.
+        hit = self.ledger.match_route("play dogs on youtube")
+        self.assertEqual(hit["q"], "dogs")
+        hit = self.ledger.match_route("play the cats on youtube")
+        self.assertEqual(hit["q"], "the cats")
+
+    def test_match_route_arg_normalization_collisions(self):
+        # The third review's table: normalization once let a near-miss
+        # substitute the stored query verbatim.
+        self.ledger.upsert_interaction(
+            "a" * 36, phrase="on youtube play c++",
+            route="task:router:youtube_play", op="c++", status="ok")
+        hit = self.ledger.match_route("on youtube play c#")
+        self.assertEqual(hit["q"], "c#")          # not the stored c++
+        # A title that IS all filler words can't be slot-located —
+        # different wording falls to the router instead of substituting
+        self.ledger.upsert_interaction(
+            "b" * 36, phrase="on youtube play thank you",
+            route="task:router:youtube_play", op="thank you", status="ok")
+        self.assertIsNone(self.ledger.match_route("on youtube play you"))
+        # an exact (normalized) repeat still replays the stored recipe
+        hit = self.ledger.match_route("on youtube play thank you")
+        self.assertEqual(hit["q"], "thank you")
 
     def test_match_route_never_replays_episode_args(self):
         # The review's bug: Jaccard matched "season 1 episode 2" to a
         # stored "...episode 1" recipe at 0.875 and served episode 1.
+        # Now: same frame + different slot words extracts the NEW arg.
         self.ledger.upsert_interaction(
             "a" * 36, phrase="play bluey season 1 episode 1 on youtube",
             route="task:grammar:youtube_play",
             op="bluey season 1 episode 1", status="ok")
-        self.assertIsNone(self.ledger.match_route(
-            "play bluey season 1 episode 2 on youtube"))
+        hit = self.ledger.match_route(
+            "play bluey season 1 episode 2 on youtube")
+        self.assertEqual(hit["q"], "bluey season 1 episode 2")
         self.assertIsNotNone(self.ledger.match_route(
             "play bluey season 1 episode 1 on youtube"))
 
@@ -171,10 +193,12 @@ class TestLedger(unittest.TestCase):
             status="ok")
         self.assertIsNotNone(
             self.ledger.match_route("play not like us on youtube"))
-        self.assertIsNone(self.ledger.match_route(
-            "play dont stop believin on youtube"))
-        self.assertIsNone(self.ledger.match_route(
-            "play don't stop believin on youtube"))
+        hit = self.ledger.match_route(
+            "play dont stop believin on youtube")
+        self.assertEqual(hit["q"], "dont stop believin")
+        hit = self.ledger.match_route(
+            "play don't stop believin on youtube")
+        self.assertEqual(hit["q"], "don't stop believin")
         # typed input with a curly apostrophe still negates
         self.assertIsNone(
             self.ledger.match_route("please don’t play bluey"))

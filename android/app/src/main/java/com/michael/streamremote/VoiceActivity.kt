@@ -401,8 +401,13 @@ class VoiceActivity : Activity() {
         private val NEGATION = Regex(
             "^\\s*(don't|do not|dont|never mind|cancel|stop)\\b",
             RegexOption.IGNORE_CASE)
+        // Parity with the controller's _NEGATED mid-forms: bare
+        // "not"/"dont" only count after a modal or pronoun, so titles
+        // survive ("pause could you not" once dispatched a real pause).
         private val MID_NEGATION = Regex(
-            "\\b(don't|do not|dont|never mind|cancel)\\b",
+            "\\b(don't|do not|dont|never mind|cancel)\\b" +
+                "|\\b(do|does|did|would|could|can|should|please|you|i)" +
+                "\\s+(not|dont|don't)\\b",
             RegexOption.IGNORE_CASE)
 
         /** Typed input can carry curly apostrophes ASR never emits —

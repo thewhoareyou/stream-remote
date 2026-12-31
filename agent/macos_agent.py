@@ -52,6 +52,10 @@ _INTERACTION = os.environ.get("STREAM_REMOTE_INTERACTION", "")
 
 
 def _progress(line):
+    # Utterance logging opted out — progress lines carry the spoken
+    # text, so they reduce to a heartbeat.
+    if os.environ.get("STREAM_REMOTE_LOG_UTTERANCES", "1") == "0":
+        line = "…"
     try:
         os.makedirs(os.path.dirname(PROGRESS), exist_ok=True)
         with open(PROGRESS, "w") as f:
@@ -168,9 +172,11 @@ def open_thing(name, prefer_url=False):
     if os.path.exists(path):
         subprocess.run(["open", path], timeout=15)
         return _result("opened", f"Opened {name}.")
-    # single word that isn't an app/path: try it as a site name
-    if re.fullmatch(r"[a-z0-9+-]+", n):
-        url = intents.SITES.get(n, f"https://{n}.com")
+    # Apps and files keep precedence — then the SHARED site table:
+    # spaced aliases ("disney plus") reached it on Linux but bounced
+    # off a single-word check here.
+    url = intents.site_url(name)
+    if url:
         _progress(f"opening {url}")
         subprocess.run(["open", url], timeout=15)
         return _result("opened", f"Opened {url}.")
@@ -471,7 +477,11 @@ def main():
     intent, via, recalled = common.resolve_intent(
         text, OLLAMA, MODEL, _progress)
     kind = intent["kind"] if intent else None
-    if kind == "devin":
+    if kind == "needs_title":
+        r = _result("needs_title",
+                    "Which video should I play on YouTube?",
+                    status="unsupported")
+    elif kind == "devin":
         r = devin_task(intent["text"])
     elif kind == "youtube_play":
         # Jump straight to the results page; the VLM only has to click

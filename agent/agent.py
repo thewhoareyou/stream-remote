@@ -45,6 +45,10 @@ _INTERACTION = os.environ.get("STREAM_REMOTE_INTERACTION", "")
 
 
 def _progress(line):
+    # Utterance logging opted out — progress lines carry the spoken
+    # text ("searching youtube for X"), so they reduce to a heartbeat.
+    if os.environ.get("STREAM_REMOTE_LOG_UTTERANCES", "1") == "0":
+        line = "…"
     try:
         os.makedirs(os.path.dirname(_PROGRESS), exist_ok=True)
         with open(_PROGRESS, "w") as f:
@@ -319,6 +323,9 @@ def try_intent(m, intent):
     VLM. Executors are marionette-scoped: this host's hands only reach
     inside the managed Firefox window."""
     kind = intent["kind"]
+    if kind == "needs_title":
+        return {"status": "unsupported", "code": "needs_title",
+                "message": "Which video should I play on YouTube?"}
     if kind == "youtube_play":
         return recipe_youtube(m, intent["q"])
     if kind == "search":

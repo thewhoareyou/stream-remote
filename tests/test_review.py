@@ -224,39 +224,73 @@ class TestReport(unittest.TestCase):
         self.assertIn("observed twice", report)  # reason kept
         self.assertNotIn("b" * 36, report)       # confabulated id dropped
 
+    @staticmethod
+    def _ep(iids, route="task:x", ops=None, corrections=0,
+            statuses=None, first=1.0):
+        statuses = statuses or ["ok:x"] * len(iids)
+        ops = (ops or []) + [None] * (len(iids) - len(ops or []))
+        return {"episode_size": len(iids), "route": route,
+                "op": ops[0], "phrase": "x",
+                "interaction_ids": iids, "attempts": len(iids),
+                "statuses": statuses, "user_corrections": corrections,
+                "ops": [o for o in ops if o],
+                "by_id": {i: {"route": route, "op": ops[k],
+                              "status": statuses[k].split(":")[0]}
+                          for k, i in enumerate(iids)},
+                "first": first}
+
     def test_routine_needs_two_sessions(self):
         i1, i2 = "a" * 36, "b" * 36
-        eps = [{"episode_size": 1, "route": "task", "op": None,
-                "phrase": "x", "interaction_ids": [i1], "attempts": 1,
-                "statuses": ["ok:x"], "user_corrections": 0,
-                "first": 1.0},
-               {"episode_size": 1, "route": "task", "op": None,
-                "phrase": "x", "interaction_ids": [i2], "attempts": 1,
-                "statuses": ["ok:x"], "user_corrections": 0,
-                "first": 2.0}]
+        eps = [self._ep([i1]), self._ep([i2], first=2.0)]
         one = ('{"recommendations":[{"kind":"routine","summary":"s1",'
-               '"evidence":["' + i1 + '"],"proposed_change":"p",'
-               '"never":"n","disproof_test":"t"}]}')
+               '"target":"x","evidence":["' + i1 + '"],'
+               '"proposed_change":"p","never":"n","disproof_test":"t"}]}')
         report = review.render_report(eps, one)
         self.assertIn("Held back", report)
         self.assertNotIn("[routine] s1", report)
         two = ('{"recommendations":[{"kind":"routine","summary":"s2",'
-               '"evidence":["' + i1 + '","' + i2 + '"],'
+               '"target":"x","evidence":["' + i1 + '","' + i2 + '"],'
                '"proposed_change":"p","never":"n",'
                '"disproof_test":"t"}]}')
         report = review.render_report(eps, two)
         self.assertIn("[routine] s2", report)
 
+    def test_routine_target_must_match_cited_actions(self):
+        # The third review's case: pause + volume-up successes five
+        # seconds apart supported an ad-skip routine. The cited
+        # episodes must themselves show the TARGET action.
+        i1, i2 = "a" * 36, "b" * 36
+        eps = [self._ep([i1], route="cmd:pause", ops=["pause"]),
+               self._ep([i2], route="cmd:volume_step",
+                        ops=["volume_step"], first=2.0)]
+        out = ('{"recommendations":[{"kind":"routine","summary":"s",'
+               '"target":"skip_ad","evidence":["' + i1 + '","' + i2 +
+               '"],"proposed_change":"p","never":"n",'
+               '"disproof_test":"t"}]}')
+        self.assertIn("Held back", review.render_report(eps, out))
+        # a routine with NO target can't be verified at all
+        out = ('{"recommendations":[{"kind":"routine","summary":"s",'
+               '"evidence":["' + i1 + '","' + i2 +
+               '"],"proposed_change":"p","never":"n",'
+               '"disproof_test":"t"}]}')
+        self.assertIn("Held back", review.render_report(eps, out))
+        # matching target + two sessions passes
+        eps = [self._ep([i1], route="cmd:skip_ad", ops=["skip_ad"]),
+               self._ep([i2], route="cmd:skip_ad", ops=["skip_ad"],
+                        first=2.0)]
+        out = ('{"recommendations":[{"kind":"routine","summary":"s",'
+               '"target":"skip_ad","evidence":["' + i1 + '","' + i2 +
+               '"],"proposed_change":"p","never":"n",'
+               '"disproof_test":"t"}]}')
+        self.assertIn("[routine] s", review.render_report(eps, out))
+
     def test_routine_needs_distinct_sessions(self):
         i1, i2 = "a" * 36, "b" * 36
         # two ids in ONE episode = one session — not enough (the
         # review's case: a routine built on a single corrected burst)
-        eps = [{"episode_size": 2, "route": "task", "op": None,
-                "phrase": "x", "interaction_ids": [i1, i2],
-                "attempts": 1, "statuses": ["ok:x", "ok:x"],
-                "user_corrections": 0, "first": 1.0}]
+        eps = [self._ep([i1, i2])]
         out = ('{"recommendations":[{"kind":"routine","summary":"s",'
-               '"evidence":["' + i1 + '","' + i2 + '"],'
+               '"target":"x","evidence":["' + i1 + '","' + i2 + '"],'
                '"proposed_change":"p","never":"n",'
                '"disproof_test":"t"}]}')
         report = review.render_report(eps, out)
@@ -268,18 +302,15 @@ class TestReport(unittest.TestCase):
         # citing the SAME id twice is one session
         eps[0]["user_corrections"] = 0
         dup = ('{"recommendations":[{"kind":"routine","summary":"s",'
-               '"evidence":["' + i1 + '","' + i1 + '"],'
+               '"target":"x","evidence":["' + i1 + '","' + i1 + '"],'
                '"proposed_change":"p","never":"n",'
                '"disproof_test":"t"}]}')
         report = review.render_report(eps, dup)
         self.assertIn("Held back", report)
         # two distinct successful sessions pass
-        eps.append({"episode_size": 1, "route": "task", "op": None,
-                    "phrase": "x", "interaction_ids": ["c" * 36],
-                    "attempts": 1, "statuses": ["ok:x"],
-                    "user_corrections": 0, "first": 2.0})
+        eps.append(self._ep(["c" * 36], first=2.0))
         ok = ('{"recommendations":[{"kind":"routine","summary":"s",'
-              '"evidence":["' + i1 + '","' + "c" * 36 + '"],'
+              '"target":"x","evidence":["' + i1 + '","' + "c" * 36 + '"],'
               '"proposed_change":"p","never":"n",'
               '"disproof_test":"t"}]}')
         report = review.render_report(eps, ok)
@@ -298,8 +329,8 @@ class TestReport(unittest.TestCase):
                 "attempts": 1, "statuses": ["ok:x"],
                 "user_corrections": 0, "first": 2.0}]
         out = ('{"recommendations":[{"kind":"routine","summary":"s",'
-               '"evidence":["' + i_bad + '","' + "c" * 36 + '"],'
-               '"proposed_change":"p","never":"n",'
+               '"target":"x","evidence":["' + i_bad + '","' + "c" * 36 +
+               '"],"proposed_change":"p","never":"n",'
                '"disproof_test":"t"}]}')
         report = review.render_report(eps, out)
         self.assertIn("Held back", report)
@@ -312,15 +343,21 @@ class TestReport(unittest.TestCase):
                 "phrase": "x", "interaction_ids": [i1, i2],
                 "attempts": 2, "statuses": ["ok:x", "ok:x"],
                 "user_corrections": 0, "ops": ["pause", "volume_step"],
+                "by_id": {i1: {"route": "cmd:pause", "op": "pause",
+                               "status": "ok"},
+                          i2: {"route": "cmd:volume_step",
+                               "op": "volume_step", "status": "ok"}},
                 "first": 1.0},
                {"episode_size": 1, "route": "task", "op": None,
                 "phrase": "x", "interaction_ids": [i3],
                 "attempts": 1, "statuses": ["ok:x"],
                 "user_corrections": 0, "ops": ["skip_ad"],
+                "by_id": {i3: {"route": "cmd:skip_ad", "op": "skip_ad",
+                               "status": "ok"}},
                 "first": 2.0}]
         out = ('{"recommendations":[{"kind":"routine","summary":"s",'
-               '"evidence":["' + i1 + '","' + i3 + '"],'
-               '"proposed_change":"p","never":"n",'
+               '"target":"skip_ad","evidence":["' + i1 + '","' + i3 +
+               '"],"proposed_change":"p","never":"n",'
                '"disproof_test":"t"}]}')
         report = review.render_report(eps, out)
         self.assertIn("Held back", report)

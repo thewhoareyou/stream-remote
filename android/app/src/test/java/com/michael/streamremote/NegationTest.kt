@@ -20,8 +20,12 @@ class NegationTest {
     @Test fun midNegationDropsPlainOps() {
         // "pause please don't" — the review's case; the curly form
         // slipped past the raw apostrophe regex and dispatched pause.
+        // "pause could you not" — a modal-context bare "not" the first
+        // mid pattern missed; it dispatched a real PAUSE.
         for (t in listOf("pause please don't", "pause please don’t",
-                         "pause do not", "pause cancel")) {
+                         "pause do not", "pause cancel",
+                         "pause could you not", "pause can you not",
+                         "pause would you not")) {
             assertTrue(t, VoiceActivity.isNegated(t, midAllowed = true))
         }
     }

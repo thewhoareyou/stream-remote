@@ -23,7 +23,8 @@ git -C "$PRIVATE" archive HEAD | tar -x -C "$tmp"
 if [ "${1:-}" = "--check" ]; then
     # rsync dry-run: list what WOULD change, write nothing, stage nothing
     rsync -a --delete --itemize-changes --dry-run \
-        --exclude=LICENSE --exclude=.git "$tmp/" "$PUBLIC/" |
+        --exclude=LICENSE --exclude=.git --exclude=AGENTS.md \
+        "$tmp/" "$PUBLIC/" |
         grep -v '^\.d' || echo "(mirror already in sync)"
     if ! git -C "$PUBLIC" diff --quiet || ! git -C "$PUBLIC" diff --cached --quiet; then
         echo "note: mirror has uncommitted changes (would be overwritten)"
@@ -40,8 +41,11 @@ if ! git -C "$PUBLIC" diff --quiet || ! git -C "$PUBLIC" diff --cached --quiet \
     exit 1
 fi
 
-# LICENSE + .git exist only in the public clone — --delete must skip both
-rsync -a --delete --exclude=LICENSE --exclude=.git "$tmp/" "$PUBLIC/"
+# LICENSE + .git exist only in the public clone — --delete must skip
+# both. AGENTS.md carries host-specific paths/addresses for local
+# agents — private repo only, never mirrored.
+rsync -a --delete --exclude=LICENSE --exclude=.git \
+    --exclude=AGENTS.md "$tmp/" "$PUBLIC/"
 
 cd "$PUBLIC"
 git add -A

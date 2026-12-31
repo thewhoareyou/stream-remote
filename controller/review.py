@@ -67,7 +67,10 @@ Reply ONLY with a JSON object:
 {"recommendations":[{"kind":"add_phrase|repair|routine|ask|revise",
 "summary":"one sentence","evidence":["interaction ids or reasons"],
 "proposed_change":"smallest change","never":"what must never happen",
-"disproof_test":"a test that would disprove this"}],
+"disproof_test":"a test that would disprove this",
+"target":"routine kind ONLY: the action(s) the routine automates —
+one op or intent kind from the cited episodes ('skip_ad',
+'youtube_play'), or a list for a required sequence"}],
 "notes":"optional overall note"}
 """
 
@@ -285,6 +288,9 @@ def group_interactions(rows: list[dict], phrase_key: dict = None) -> list[dict]:
             "routes": sorted({(r.get("route") or "") for r in ep}),
             "ops": sorted({(r.get("op") or "") for r in ep}),
             "interaction_ids": [r["interaction_id"] for r in ep],
+            "by_id": {r["interaction_id"]: {
+                "route": r.get("route"), "op": r.get("op"),
+                "status": r.get("status")} for r in ep},
             "attempts": sum(r.get("attempts") or 0 for r in ep),
             "statuses": [f"{r.get('status')}:{r.get('code') or ''}"
                          for r in ep],
@@ -379,6 +385,15 @@ def render_report(episodes: list[dict], model_out: str | None) -> str:
     lines.append(f"Episodes reviewed: {len(episodes)} "
                  f"({sum(e['episode_size'] for e in episodes)} interactions)")
     lines.append("")
+    by_id = {iid: det for e in episodes
+             for iid, det in (e.get("by_id") or {}).items()}
+
+    def _action_of(iid):
+        route = (by_id.get(iid) or {}).get("route") or ""
+        if route:
+            return route.split(":")[-1].strip().lower()
+        return ((by_id.get(iid) or {}).get("op") or "").strip().lower()
+
     if model_out:
         try:
             cleaned = re.sub(r"<think>.*?</think>", "",
@@ -395,14 +410,25 @@ def render_report(episodes: list[dict], model_out: str | None) -> str:
                 if i >= MAX_RECS:
                     break
                 kept, verified = _verify_evidence(r, valid_ids)
-                # A routine is a standing recipe — it needs two
-                # DISTINCT successful sessions of evidence; citing the
-                # same id twice or corrected attempts doesn't count.
+                # A routine is a standing recipe — it needs the SAME
+                # action it proposes (its `target`) shown succeeding in
+                # two DISTINCT corrected-free sessions. Any pause +
+                # volume-up pair could once 'prove' an ad-skip routine.
                 if r.get("kind") == "routine":
-                    sessions = {ep_of[i] for i in verified
-                                if i in good_ids
-                                and ep_of.get(i) in good_eps}
-                    if len(sessions) < 2:
+                    t = r.get("target")
+                    targets = {str(x).strip().lower() for x in
+                               (t if isinstance(t, list) else [t]) if x}
+                    sessions = set()
+                    for iid in verified:
+                        if (iid not in good_ids
+                                or ep_of.get(iid) not in good_eps):
+                            continue
+                        ep_actions = {_action_of(j) for j in
+                                      episodes[ep_of[iid]]
+                                      ["interaction_ids"]}
+                        if targets and targets <= ep_actions:
+                            sessions.add(ep_of[iid])
+                    if not targets or len(sessions) < 2:
                         demoted.append(
                             r.get("summary") or "(routine rec)")
                         continue

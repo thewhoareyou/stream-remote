@@ -20,41 +20,63 @@ import os
 import re
 import urllib.parse
 
+# Trailing politeness lives INSIDE patterns now — stripping it in
+# _norm once ate whole titles ("play Thank You" -> bare "play").
+_TAIL_OPT = r"(?:\s+(?:please|thanks|thank\s+you|kindly|ok|okay)\b)*\s*$"
 _YT = (
     re.compile(r"open\s+(?:up\s+)?youtube\s+(?:and|to)\s+"
                r"(?:play|watch|search for|find)\s+(.+)$", re.I),
     re.compile(r"(?:play|watch|put on|show me|search for)\s+"
-               r"(.+?)\s+on\s+youtube$", re.I),
+               r"(.+?)\s+on\s+youtube\b" + _TAIL_OPT, re.I),
+)
+# A playback frame with no title. It must still parse BEFORE _OPEN —
+# the leftover "youtube and play" once slugged to youtubeandplay.com.
+_YT_BARE = (
+    re.compile(r"open\s+(?:up\s+)?youtube\s+(?:and|to)\s+"
+               r"(?:play|watch|search for|find)\b" + _TAIL_OPT, re.I),
+    re.compile(r"(?:play|watch|put on|show me|search for)\s+"
+               r"on\s+youtube\b" + _TAIL_OPT, re.I),
 )
 _SEARCH = (
     re.compile(r"search\s+(?:for\s+)?(.+)$", re.I),
-    re.compile(r"find\s+(?:the\s+)?(.+?)\s+(?:website|site)$", re.I),
+    re.compile(r"find\s+(?:the\s+)?(.+?)\s+(?:website|site)\b"
+               + _TAIL_OPT, re.I),
     re.compile(r"(?:google|look up|look for)\s+(.+)$", re.I),
 )
 _OPEN = re.compile(r"(?:open|launch|start)\s+(?:up\s+)?(.+)$", re.I)
 _GO_TO = re.compile(r"(?:go to|visit|browse to)\s+(.+)$", re.I)
 _DEVIN = (re.compile(r"\bdevin\b", re.I),
           re.compile(r"\b(?:conversation|session|thread)\b", re.I))
-_SITE_TAIL = re.compile(r"\s+(?:website|site)$", re.I)
+_SITE_TAIL = re.compile(r"\s+(?:website|site)\s*$", re.I)
 
-# Fillers are stripped at the EDGES only — "please play X", "hey play
-# X", "play X please". Stripping mid-phrase removed words that live
-# inside titles ("play hey jude" lost its "hey"; "look up" broke).
-# Words inside the captured span are always preserved verbatim.
+# Leading fillers are stripped pre-parse; trailing fillers only drop
+# from a captured arg while a content word survives — a title that IS
+# all filler words ("Thank You", "Please Please Please") stays whole.
 _LEAD_FILLER = re.compile(
     r"^(?:\s*(?:please|kindly|just|actually|basically|hey|um|uh)\b)+",
     re.I)
-_TAIL_FILLER = re.compile(
-    r"(?:\s+(?:please|thanks|thank you|kindly|ok|okay))+\s*$", re.I)
+_FILLER_TAIL = {"please", "thanks", "thank", "you", "kindly",
+                "ok", "okay"}
 
 
 def _norm(t):
     t = _LEAD_FILLER.sub("", t.strip())
-    return re.sub(r"\s+", " ", _TAIL_FILLER.sub("", t)).strip()
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def _arg_clean(q):
+    words = q.strip().rstrip(".").split()
+    last = -1
+    for i, w in enumerate(words):
+        if w.lower().strip(".,!?") not in _FILLER_TAIL:
+            last = i
+    if last >= 0:
+        words = words[:last + 1]
+    return " ".join(words)
 
 
 def _clean(q):
-    return _SITE_TAIL.sub("", q.strip().rstrip("."))
+    return _arg_clean(_SITE_TAIL.sub("", _arg_clean(q)))
 
 
 def parse(text):
@@ -64,7 +86,10 @@ def parse(text):
     for p in _YT:
         m = p.match(t)
         if m:
-            return {"kind": "youtube_play", "q": m.group(1).strip().rstrip(".")}
+            return {"kind": "youtube_play", "q": _arg_clean(m.group(1))}
+    for p in _YT_BARE:
+        if p.match(t):
+            return {"kind": "needs_title"}
     for p in _SEARCH:
         m = p.match(t)
         if m:
@@ -164,6 +189,7 @@ SITES = {
     "disney+": "https://www.disneyplus.com/",
     "disney plus": "https://www.disneyplus.com/",
     "disneyplus": "https://www.disneyplus.com/",
+    "google play": "https://play.google.com/",
     "hulu": "https://www.hulu.com/",
     "gmail": "https://mail.google.com/",
     "github": "https://github.com/",
@@ -195,6 +221,11 @@ def site_url(name):
     if re.fullmatch(r"[\w.-]+\.(com|net|org|io|dev|tv|app|ai|co|me)",
                     site):
         return f"https://{site}/"
+    # A leftover command frame is not a site name — "youtube and play"
+    # once guessed youtubeandplay.com. Aliases above (checked first)
+    # cover real names containing these words.
+    if re.search(r"\b(?:play|watch|listen|search|find)\b", site):
+        return None
     slug = re.sub(r"[^a-z0-9]", "", site)
     if 4 <= len(slug) <= 30 and " " in site:
         return f"https://{slug}.com/"

@@ -23,19 +23,22 @@ import urllib.parse
 # Trailing politeness lives INSIDE patterns now — stripping it in
 # _norm once ate whole titles ("play Thank You" -> bare "play").
 _TAIL_OPT = r"(?:\s+(?:please|thanks|thank\s+you|kindly|ok|okay)\b)*\s*$"
+# The playback verb vocabulary is ONE fragment — every pattern and
+# the site_url guard below consume it, so a new verb can't leak
+# through a list one of them forgot to update.
+_PLAY = r"(?:play|watch|put\s+on|show\s+me|listen(?:\s+to)?|" \
+        r"search\s+for|find)"
 _YT = (
     re.compile(r"open\s+(?:up\s+)?youtube\s+(?:and|to)\s+"
-               r"(?:play|watch|search for|find)\s+(.+)$", re.I),
-    re.compile(r"(?:play|watch|put on|show me|search for)\s+"
-               r"(.+?)\s+on\s+youtube\b" + _TAIL_OPT, re.I),
+               + _PLAY + r"\s+(.+)$", re.I),
+    re.compile(_PLAY + r"\s+(.+?)\s+on\s+youtube\b" + _TAIL_OPT, re.I),
 )
 # A playback frame with no title. It must still parse BEFORE _OPEN —
 # the leftover "youtube and play" once slugged to youtubeandplay.com.
 _YT_BARE = (
     re.compile(r"open\s+(?:up\s+)?youtube\s+(?:and|to)\s+"
-               r"(?:play|watch|search for|find)\b" + _TAIL_OPT, re.I),
-    re.compile(r"(?:play|watch|put on|show me|search for)\s+"
-               r"on\s+youtube\b" + _TAIL_OPT, re.I),
+               + _PLAY + r"\b" + _TAIL_OPT, re.I),
+    re.compile(_PLAY + r"\s+on\s+youtube\b" + _TAIL_OPT, re.I),
 )
 _SEARCH = (
     re.compile(r"search\s+(?:for\s+)?(.+)$", re.I),
@@ -222,9 +225,12 @@ def site_url(name):
                     site):
         return f"https://{site}/"
     # A leftover command frame is not a site name — "youtube and play"
-    # once guessed youtubeandplay.com. Aliases above (checked first)
-    # cover real names containing these words.
-    if re.search(r"\b(?:play|watch|listen|search|find)\b", site):
+    # once guessed youtubeandplay.com. The guard draws on the same
+    # _PLAY vocabulary as the grammar (plus the verbs' head words, so
+    # "to put on"/"and search" can't slip past). Aliases above are
+    # checked first and cover real names containing these words.
+    if re.search(r"\b(?:" + _PLAY +
+                 r"|put|show|listen|search)\b", site):
         return None
     slug = re.sub(r"[^a-z0-9]", "", site)
     if 4 <= len(slug) <= 30 and " " in site:

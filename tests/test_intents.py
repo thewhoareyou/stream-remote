@@ -110,12 +110,28 @@ class TestIntentOrdering(unittest.TestCase):
         # "open youtube and play" with the title eaten must ASK for it
         # — never let the leftover reach generic site guessing.
         for t in ("open youtube and play", "open youtube to play",
-                  "play on youtube", "watch on youtube"):
+                  "play on youtube", "watch on youtube",
+                  "open youtube to put on", "open youtube and listen"):
             r = intents.parse(t)
             self.assertEqual(r, {"kind": "needs_title"}, t)
         # and a verb remnant can never slug-guess a domain
         self.assertIsNone(intents.site_url("youtube and play"))
         self.assertIsNone(intents.site_url("netflix and watch"))
+        self.assertIsNone(intents.site_url("youtube to put on"))
+
+    def test_all_playback_verbs_share_one_vocabulary(self):
+        # put on / show me / listen to once fell OUT of the 'open
+        # youtube' frame while staying in the 'on youtube' frame —
+        # the leftover slugged to a guessed domain.
+        for t, q in (("open youtube to put on jazz", "jazz"),
+                     ("open youtube and listen to bach", "bach"),
+                     ("open youtube and show me cats", "cats"),
+                     ("put on jazz on youtube", "jazz"),
+                     ("listen to bach on youtube", "bach"),
+                     ("show me cats on youtube", "cats")):
+            r = intents.parse(t)
+            self.assertEqual(r["kind"], "youtube_play", t)
+            self.assertEqual(r["q"], q, t)
 
     def test_plain_text_returns_none(self):
         self.assertIsNone(intents.parse("how tall is the eiffel tower"))

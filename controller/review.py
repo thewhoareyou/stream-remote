@@ -359,17 +359,23 @@ def render_report(episodes: list[dict], model_out: str | None) -> str:
                      "night skipped.")
         return "\n".join(lines)
     valid_ids = {iid for e in episodes for iid in e["interaction_ids"]}
-    # Independent evidence for a routine = distinct EPISODES (sessions)
-    # that succeeded and were never user-corrected — two interactions
-    # in one episode is one session, and citing an id twice is one.
-    ep_of, good_eps = {}, set()
+    # Independent evidence for a routine = the cited interaction
+    # itself succeeded, in a distinct episode that was never
+    # user-corrected and doesn't mix goals (pause + volume-up can't
+    # justify an ad-skipping routine; a retry's later success can't
+    # redeem a cited failure).
+    ep_of, good_eps, good_ids = {}, set(), set()
     for idx, e in enumerate(episodes):
-        if (not e.get("user_corrections")
-                and any(str(s).startswith("ok")
-                        for s in e.get("statuses") or [])):
+        ops = {o for o in (e.get("ops") or []) if o}
+        clean = (not e.get("user_corrections")) and len(ops) <= 1
+        if clean and any(str(s).startswith("ok")
+                         for s in e.get("statuses") or []):
             good_eps.add(idx)
-        for iid in e["interaction_ids"]:
+        for iid, st in zip(e["interaction_ids"],
+                           e.get("statuses") or []):
             ep_of[iid] = idx
+            if clean and str(st).startswith("ok"):
+                good_ids.add(iid)
     lines.append(f"Episodes reviewed: {len(episodes)} "
                  f"({sum(e['episode_size'] for e in episodes)} interactions)")
     lines.append("")
@@ -394,7 +400,8 @@ def render_report(episodes: list[dict], model_out: str | None) -> str:
                 # same id twice or corrected attempts doesn't count.
                 if r.get("kind") == "routine":
                     sessions = {ep_of[i] for i in verified
-                                if ep_of.get(i) in good_eps}
+                                if i in good_ids
+                                and ep_of.get(i) in good_eps}
                     if len(sessions) < 2:
                         demoted.append(
                             r.get("summary") or "(routine rec)")

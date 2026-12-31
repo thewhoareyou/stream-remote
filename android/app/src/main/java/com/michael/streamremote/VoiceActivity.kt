@@ -260,27 +260,22 @@ class VoiceActivity : Activity() {
                 lastHost = zoneHost
                 feedbackBtn.visibility = View.GONE
                 val p = PhraseTable.parse(text)
-                val negated = NEGATION.containsMatchIn(text)
-                val midNegated = p != null && p.title == null &&
-                    MID_NEGATION.containsMatchIn(text)
+                // Mid-negation applies only to plain ops — title ops are
+                // exempt because titles legitimately contain these words
+                // ("don't stop believing"); task-tier text is guarded by
+                // the controller's own negation check.
+                val negated = isNegated(
+                    text, midAllowed = p != null && p.title == null)
                 executor.execute {
                     runCatching { RemoteClient.logUtterance(
                         this@VoiceActivity, text, p, zoneHost,
                         interaction = iid,
-                        ignored = negated || midNegated) }
+                        ignored = negated) }
                 }
                 when {
                     negated -> {
-                        // A negation must never reach the task agent:
-                        // "don't pause" is a dropped utterance, not a task.
-                        appendLog("· \"$text\" — ignored")
-                        toIdle()
-                    }
-                    midNegated -> {
-                        // A negated plain op ("pause please don't") is
-                        // dropped too — checked before the command runs.
-                        // Title ops are exempt: titles may legitimately
-                        // contain these words ("don't stop believing").
+                        // A negation must never reach the task agent or
+                        // a command op — it's a dropped utterance.
                         appendLog("· \"$text\" — ignored")
                         toIdle()
                     }
@@ -409,5 +404,13 @@ class VoiceActivity : Activity() {
         private val MID_NEGATION = Regex(
             "\\b(don't|do not|dont|never mind|cancel)\\b",
             RegexOption.IGNORE_CASE)
+
+        /** Typed input can carry curly apostrophes ASR never emits —
+         * "pause please don’t" dispatched a PAUSE before this. */
+        internal fun isNegated(text: String, midAllowed: Boolean): Boolean {
+            val t = text.replace('’', '\'').replace('‘', '\'')
+            return NEGATION.containsMatchIn(t) ||
+                (midAllowed && MID_NEGATION.containsMatchIn(t))
+        }
     }
 }

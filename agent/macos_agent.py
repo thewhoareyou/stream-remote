@@ -25,7 +25,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common
@@ -171,23 +170,13 @@ def open_thing(name, prefer_url=False):
         return _result("opened", f"Opened {name}.")
     # single word that isn't an app/path: try it as a site name
     if re.fullmatch(r"[a-z0-9+-]+", n):
-        url = f"https://{KNOWN_SITES.get(n, n + '.com')}"
+        url = intents.SITES.get(n, f"https://{n}.com")
         _progress(f"opening {url}")
         subprocess.run(["open", url], timeout=15)
         return _result("opened", f"Opened {url}.")
     return _result("not_found",
                    f"No app, URL, or path matching {name!r}.",
                    status="fail")
-
-
-KNOWN_SITES = {
-    "youtube": "youtube.com", "netflix": "netflix.com",
-    "twitch": "twitch.tv", "disney+": "disneyplus.com",
-    "disneyplus": "disneyplus.com", "github": "github.com",
-    "gmail": "gmail.com", "reddit": "reddit.com",
-    "hulu": "hulu.com", "spotify": "open.spotify.com",
-    "twitter": "x.com", "x": "x.com",
-}
 
 
 def devin_task(text):
@@ -330,6 +319,10 @@ TRANSCRIPT = os.path.join(
 
 
 def _step_log(rec):
+    # Utterance logging opted out — the transcript carries the spoken
+    # text, so nothing is written (same rule as the controller ledger).
+    if os.environ.get("STREAM_REMOTE_LOG_UTTERANCES", "1") == "0":
+        return
     if _INTERACTION:
         rec["interaction"] = _INTERACTION
     try:
@@ -403,17 +396,9 @@ def scroll(dy):
 
 
 def classify_intent(text):
-    """Small-model fuzzy route: on a grammar miss, the local model maps
-    the utterance into the FIXED intent enum only — it can never invent
-    an action. Anything odd falls through to the VLM tier unchanged.
-    Shared grammar lives in intents.py — this file only owns the call."""
-    try:
-        out = common.ollama_chat([
-            {"role": "system", "content": intents.CLASSIFY_SYS},
-            {"role": "user", "content": text}], OLLAMA, MODEL)
-    except Exception:
-        return None
-    return intents.parse_classify_reply(out)
+    """Kept for compatibility — the shared implementation lives in
+    common.py (single ollama call + reply parser)."""
+    return common.classify_intent(text, OLLAMA, MODEL)
 
 
 class _Driver:
@@ -479,25 +464,12 @@ def main():
     _progress(f"heard: {text[:80]}")
 
     r = None
-    # Shared grammar: utterance -> intent (agent/intents.py). The
+    # The routing order is shared (common.resolve_intent): grammar,
+    # then the ledger's route memory, then the model router. The
     # executors below are macOS-specific (desktop `open`, helper RPC,
     # devin CLI) — the parsing never forks per-OS.
-    via, recalled = None, None
-    intent = intents.parse(text)
-    if intent:
-        via = "grammar"
-    else:
-        # Route memory: the controller's ledger may already know this
-        # paraphrase — a proven recipe costs nothing to reuse.
-        intent, recalled = intents.route_hint()
-        if intent:
-            via = "recall"
-    if intent is None:
-        # Small model gets one shot at the fixed intent enum before
-        # the VLM tier pays real steps.
-        _progress("routing request")
-        intent = classify_intent(text)
-        via = "router" if intent else None
+    intent, via, recalled = common.resolve_intent(
+        text, OLLAMA, MODEL, _progress)
     kind = intent["kind"] if intent else None
     if kind == "devin":
         r = devin_task(intent["text"])
@@ -506,8 +478,7 @@ def main():
         # the first result (1-2 model calls instead of ~8 for
         # site->search->type->submit->click).
         q = intent["q"]
-        url = ("https://www.youtube.com/results?search_query="
-               + urllib.parse.quote(q))
+        url = intents.youtube_search_url(q)
         _progress(f"opening youtube results for {q!r}")
         subprocess.run(["open", url], timeout=15)
         time.sleep(2)
@@ -516,8 +487,7 @@ def main():
                      "actually playing (not paused, not just open).")
     elif kind == "search":
         q = intent["q"]
-        url = ("https://www.google.com/search?q="
-               + urllib.parse.quote(q))
+        url = intents.google_search_url(q)
         _progress(f"opening google results for {q!r}")
         subprocess.run(["open", url], timeout=15)
         time.sleep(2)

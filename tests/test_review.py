@@ -285,6 +285,46 @@ class TestReport(unittest.TestCase):
         report = review.render_report(eps, ok)
         self.assertIn("[routine] s", report)
 
+    def test_routine_cited_id_must_itself_succeed(self):
+        # a retry's later success can't redeem a cited failure —
+        # the cited interaction itself must have status ok
+        i_bad, i_ok = "a" * 36, "b" * 36
+        eps = [{"episode_size": 2, "route": "task", "op": None,
+                "phrase": "x", "interaction_ids": [i_bad, i_ok],
+                "attempts": 2, "statuses": ["unknown:stuck", "ok:x"],
+                "user_corrections": 0, "first": 1.0},
+               {"episode_size": 1, "route": "task", "op": None,
+                "phrase": "x", "interaction_ids": ["c" * 36],
+                "attempts": 1, "statuses": ["ok:x"],
+                "user_corrections": 0, "first": 2.0}]
+        out = ('{"recommendations":[{"kind":"routine","summary":"s",'
+               '"evidence":["' + i_bad + '","' + "c" * 36 + '"],'
+               '"proposed_change":"p","never":"n",'
+               '"disproof_test":"t"}]}')
+        report = review.render_report(eps, out)
+        self.assertIn("Held back", report)
+
+    def test_routine_mixed_goal_episode_excluded(self):
+        # pause + volume-up in one episode can't justify a skip_ad
+        # routine — mixed ops mark the episode conflicting
+        i1, i2, i3 = "a" * 36, "b" * 36, "c" * 36
+        eps = [{"episode_size": 2, "route": "cmd", "op": None,
+                "phrase": "x", "interaction_ids": [i1, i2],
+                "attempts": 2, "statuses": ["ok:x", "ok:x"],
+                "user_corrections": 0, "ops": ["pause", "volume_step"],
+                "first": 1.0},
+               {"episode_size": 1, "route": "task", "op": None,
+                "phrase": "x", "interaction_ids": [i3],
+                "attempts": 1, "statuses": ["ok:x"],
+                "user_corrections": 0, "ops": ["skip_ad"],
+                "first": 2.0}]
+        out = ('{"recommendations":[{"kind":"routine","summary":"s",'
+               '"evidence":["' + i1 + '","' + i3 + '"],'
+               '"proposed_change":"p","never":"n",'
+               '"disproof_test":"t"}]}')
+        report = review.render_report(eps, out)
+        self.assertIn("Held back", report)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -50,13 +50,14 @@ CREATE TABLE IF NOT EXISTS activity_buckets (
 
 _BUCKET_S = 900  # 15-minute activity buckets
 
-# Route-recall filler set: words ASR inserts/drops freely. Content words
-# — including articles and query terms — stay: recall requires the
-# content-word SEQUENCE to match exactly (order included — "season 1
-# episode 2" and "season 2 episode 1" are different requests), so the
-# variable slot can never be replayed from a different request.
-_FILLER = {"please", "thanks", "thank", "hey", "ok", "okay", "just",
-           "um", "uh", "up", "would", "could"}
+# Route-recall fillers strip ONLY at the edges of the phrase — leading
+# "please"/"hey" and trailing "please" are ASR padding, but the same
+# words inside the phrase are title content: "just dance" must never
+# recall "dance", and "play up" must never recall "play". Non-ASCII
+# word characters are kept: "猫" and "犬" are different requests.
+_LEAD_FILLER = {"please", "thanks", "thank", "hey", "ok", "okay", "um",
+                "uh", "just", "would", "could", "can", "you"}
+_TAIL_FILLER = {"please", "thanks", "thank", "you", "ok", "okay"}
 
 # A negated utterance is never a request to act. Leading drops match the
 # phone's own guard; mid-phrase forms catch what it passes through —
@@ -79,8 +80,13 @@ def negated(phrase: str) -> bool:
 
 
 def _tokens(phrase: str) -> list:
-    return [w for w in re.sub(r"[^a-z0-9 ]", " ", phrase.lower()).split()
-            if w not in _FILLER]
+    words = [w for w in
+             re.sub(r"[^\w ]", " ", phrase.lower()).split() if w != "_"]
+    while words and words[0] in _LEAD_FILLER:
+        words.pop(0)
+    while words and words[-1] in _TAIL_FILLER:
+        words.pop()
+    return words
 
 
 def _bucket(ts: float) -> float:

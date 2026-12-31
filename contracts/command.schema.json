@@ -18,8 +18,8 @@
     },
     "title": {
       "type": "string",
-      "description": "catalog title id — only valid for watch/details",
-      "enum": ["bluey"]
+      "maxLength": 120,
+      "description": "spoken title — resolved against the host's catalog (id, display_name or alias); only valid for watch/details"
     },
     "seconds": {
       "type": "integer",

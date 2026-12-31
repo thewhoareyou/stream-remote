@@ -18,6 +18,7 @@ Kinds:
 import json
 import os
 import re
+import urllib.parse
 
 _YT = (
     re.compile(r"open\s+(?:up\s+)?youtube\s+(?:and|to)\s+"
@@ -147,3 +148,54 @@ def route_hint():
         return None, None
     src = d.pop("src", None) if isinstance(d, dict) else None
     return valid_intent(d), src if isinstance(src, str) else None
+
+
+# ---------- destinations: ONE table + encoding for every host ----------
+#
+# A query is user content — it must be percent-encoded the same way on
+# every host (Linux once built the URL with raw text: "simon &
+# garfunkel" truncated at &, "c++" decoded to spaces).
+
+SITES = {
+    "youtube": "https://www.youtube.com/",
+    "twitch": "https://www.twitch.tv/",
+    "netflix": "https://www.netflix.com/",
+    "reddit": "https://www.reddit.com/",
+    "disney+": "https://www.disneyplus.com/",
+    "disney plus": "https://www.disneyplus.com/",
+    "disneyplus": "https://www.disneyplus.com/",
+    "hulu": "https://www.hulu.com/",
+    "gmail": "https://mail.google.com/",
+    "github": "https://github.com/",
+    "spotify": "https://open.spotify.com/",
+    "twitter": "https://x.com/",
+    "x": "https://x.com/",
+}
+
+
+def youtube_search_url(q):
+    return ("https://www.youtube.com/results?search_query="
+            + urllib.parse.quote_plus(q))
+
+
+def google_search_url(q):
+    return ("https://www.google.com/search?q="
+            + urllib.parse.quote_plus(q))
+
+
+def site_url(name):
+    """Spoken site name -> a safe navigation URL: the shared alias
+    table, an explicit domain, or the multiword slug guess
+    ("quest diagnostics" -> questdiagnostics.com). None when nothing
+    applies — a bare unknown word must not become a navigation."""
+    site = name.lower().strip().rstrip(".")
+    if site in SITES:
+        return SITES[site]
+    if re.fullmatch(r"[\w.-]+\.(com|net|org|io|dev|tv|app|ai|co|me)",
+                    site):
+        return f"https://{site}/"
+    slug = re.sub(r"[^a-z0-9]", "",
+                  re.sub(r"^(?:the|a|an)\s+", "", site))
+    if 4 <= len(slug) <= 30 and " " in site:
+        return f"https://{slug}.com/"
+    return None

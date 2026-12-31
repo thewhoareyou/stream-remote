@@ -21,7 +21,6 @@ import re
 import socket
 import sys
 import time
-import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common
@@ -55,6 +54,10 @@ def _progress(line):
 
 
 def _transcript(rec):
+    # Utterance logging opted out — the transcript carries the spoken
+    # text, so nothing is written (same rule as the controller ledger).
+    if os.environ.get("STREAM_REMOTE_LOG_UTTERANCES", "1") == "0":
+        return
     rec["task"] = _TASK
     if _INTERACTION:
         rec["interaction"] = _INTERACTION
@@ -260,32 +263,7 @@ class Marionette:
 
 # ---------- ollama ----------
 
-def classify_intent(text):
-    """Small-model fuzzy route: on a grammar miss, the local model maps
-    the utterance into the FIXED intent enum only — it can never invent
-    an action. Anything odd falls through to the VLM tier unchanged."""
-    try:
-        out = common.ollama_chat([
-            {"role": "system", "content": intents.CLASSIFY_SYS},
-            {"role": "user", "content": text}], OLLAMA, MODEL)
-    except Exception:
-        return None
-    return intents.parse_classify_reply(out)
-
-
 # ---------- deterministic recipes ----------
-
-SITES = {
-    "youtube": "https://www.youtube.com/",
-    "twitch": "https://www.twitch.tv/",
-    "netflix": "https://www.netflix.com/",
-    "reddit": "https://www.reddit.com/",
-    "disney+": "https://www.disneyplus.com/",
-    "disney plus": "https://www.disneyplus.com/",
-    "hulu": "https://www.hulu.com/",
-    "gmail": "https://mail.google.com/",
-    "github": "https://github.com/",
-}
 
 VIDEO_PROBE = (
     "const d=arguments[arguments.length-1];"
@@ -304,8 +282,7 @@ def _playing(m):
 
 def recipe_youtube(m, query):
     _progress(f"searching youtube for {query}")
-    q = re.sub(r"\s+", "+", query.strip())
-    m.nav(f"https://www.youtube.com/results?search_query={q}")
+    m.nav(intents.youtube_search_url(query))
     time.sleep(4)
     ok = m.eval(
         "const d=arguments[arguments.length-1];"
@@ -347,30 +324,17 @@ def try_intent(m, intent):
     if kind == "search":
         q = intent["q"]
         _progress(f"opening google results for {q!r}")
-        m.nav("https://www.google.com/search?q=" + urllib.parse.quote(q))
+        m.nav(intents.google_search_url(q))
         time.sleep(2)
         return vlm_task(
             m, "On the Google results page, click the result link "
             f"that best matches {q!r} (skip ads and sponsored panels).")
     if kind in ("open", "go_to"):
-        site = intent["thing"].lower()
-        if site in SITES:
-            m.nav(SITES[site])
+        url = intents.site_url(intent["thing"])
+        if url:
+            m.nav(url)
             return {"status": "ok", "code": "opened",
-                    "message": f"Opened {site}."}
-        if re.fullmatch(r"[\w.-]+\.(com|net|org|io|dev|tv|app)", site):
-            m.nav(f"https://{site}/")
-            return {"status": "ok", "code": "opened",
-                    "message": f"Opened {site}."}
-        # "open quest diagnostics" -> questdiagnostics.com: a domain
-        # guess beats a VLM click-hunt on the new-tab page. Slugs only —
-        # arbitrary words must not become navigations.
-        slug = re.sub(r"[^a-z0-9]", "",
-                      re.sub(r"^(?:the|a|an)\s+", "", site))
-        if 4 <= len(slug) <= 30 and " " in site.strip():
-            m.nav(f"https://{slug}.com/")
-            return {"status": "ok", "code": "opened",
-                    "message": f"Opened {slug}.com (guessed domain)."}
+                    "message": f"Opened {url}."}
         return None
     if kind == "devin":
         m.nav("https://devin.ai")
@@ -435,7 +399,7 @@ def vlm_task(m, goal):
     for k, v in spend.items():
         if k != "elapsed":
             _SPEND[k] = _SPEND.get(k, 0.0) + v
-    return _finish(r)
+    return r
 
 
 def run(text):
@@ -443,35 +407,23 @@ def run(text):
     _TASK = int(time.time())
     m = Marionette()
     m.switch_content_tab()
-    via, recalled = None, None
-    intent = intents.parse(text)
-    if intent:
-        via = "grammar"
-    else:
-        # Route memory: the controller's ledger may already know this
-        # paraphrase — a proven recipe costs nothing to reuse.
-        intent, recalled = intents.route_hint()
-        if intent:
-            via = "recall"
-    if intent is None:
-        # Grammar missed — the small model gets one shot at mapping the
-        # utterance to a fixed intent before the VLM tier pays real
-        # steps. Cold model: this call pays the same load the first VLM
-        # step would have, so it's never slower than today.
-        _progress("routing request")
-        intent = classify_intent(text)
-        via = "router" if intent else None
+    # The routing order is shared (common.resolve_intent): grammar,
+    # then the ledger's route memory, then the model router.
+    intent, via, recalled = common.resolve_intent(
+        text, OLLAMA, MODEL, _progress)
     r = try_intent(m, intent) if intent else None
-    if r is not None:
+    if r is None:
+        r = vlm_task(m, text)
+    else:
         # Echo the resolution so the ledger can recall this route for
         # future paraphrases (and trace feedback back to its source).
         if intent:
             r["resolved"] = {"via": via, "intent": intent}
         if recalled:
             r["recalled"] = recalled
-        _finish(r)
-        return r
-    return vlm_task(m, text)
+    # _finish runs exactly once per task — a recipe that internally
+    # uses the VLM tier must not write a second completion record.
+    return _finish(r)
 
 
 if __name__ == "__main__":

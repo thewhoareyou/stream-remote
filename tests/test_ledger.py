@@ -83,14 +83,38 @@ class TestLedger(unittest.TestCase):
             src, phrase="open youtube and play elias orkowski",
             route="task:router:youtube_play", op="elias orkowski",
             status="ok", code="task_done")
-        # ASR drift — filler insertions drop out before comparison
-        hit = self.ledger.match_route("please open up youtube and play elias orkowski")
+        # edge fillers drop out of the comparison
+        hit = self.ledger.match_route(
+            "please open youtube and play elias orkowski please")
         self.assertEqual(hit["kind"], "youtube_play")
         self.assertEqual(hit["q"], "elias orkowski")
         self.assertEqual(hit["src"], src)
         # exact phrase also recalls
         self.assertIsNotNone(
             self.ledger.match_route("open youtube and play elias orkowski"))
+        # 'up' mid-phrase is content now ("play up" the movie != "play")
+        # — the drift goes to the router rather than replaying args
+        self.assertIsNone(self.ledger.match_route(
+            "open up youtube and play elias orkowski"))
+
+    def test_match_route_keeps_title_words_and_unicode(self):
+        # "just dance" and "dance" are different requests; 猫 and 犬
+        # are different requests — fillers only strip at the edges and
+        # non-ASCII content words are preserved
+        self.ledger.upsert_interaction(
+            "a" * 36, phrase="on youtube play just dance",
+            route="task:router:youtube_play", op="just dance",
+            status="ok")
+        self.assertIsNone(self.ledger.match_route("play dance on youtube"))
+        self.assertIsNotNone(
+            self.ledger.match_route("on youtube play just dance"))
+        self.ledger.upsert_interaction(
+            "b" * 36, phrase="play 猫 on youtube",
+            route="task:router:youtube_play", op="猫", status="ok")
+        self.assertIsNone(
+            self.ledger.match_route("play 犬 on youtube"))
+        self.assertIsNotNone(
+            self.ledger.match_route("play 猫 on youtube"))
 
     def test_match_route_protects_query_slot(self):
         self.ledger.upsert_interaction(
@@ -172,24 +196,24 @@ class TestLedger(unittest.TestCase):
         add("b" * 36, route="task", status="ok")
         # failed routes never serve
         add("c" * 36, route="task:router:go_to", op="reddit", status="unknown")
-        hit = self.ledger.match_route("open up reddit")
+        hit = self.ledger.match_route("open reddit")
         self.assertEqual(hit["src"], "a" * 36)
         # feedback='wrong' poisons the template
         self.ledger.set_feedback("a" * 36, "wrong")
-        self.assertIsNone(self.ledger.match_route("open up reddit"))
+        self.assertIsNone(self.ledger.match_route("open reddit"))
 
     def test_feedback_poisons_recall_source(self):
         self.ledger.upsert_interaction(
             "a" * 36, phrase="open reddit", route="task:router:go_to",
             op="reddit", status="ok")
         self.ledger.upsert_interaction(
-            "b" * 36, phrase="open up reddit", route="task:recall:go_to",
+            "b" * 36, phrase="open reddit", route="task:recall:go_to",
             op="reddit", status="ok", source="a" * 36)
         self.ledger.set_feedback("b" * 36, "wrong")
         rows = {r["interaction_id"]: r
                 for r in self.ledger.interactions_since(60)}
         self.assertEqual(rows["a" * 36]["feedback"], "wrong")
-        self.assertIsNone(self.ledger.match_route("open up reddit"))
+        self.assertIsNone(self.ledger.match_route("open reddit"))
 
     def test_activity_buckets(self):
         self.ledger.bump_activity("command")

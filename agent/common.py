@@ -25,6 +25,8 @@ import ssl
 import struct
 import time
 
+import intents
+
 VERIFY_SYS = ("Look at the screenshot. Reply ONLY with "
               "{\"done\":true,\"message\":\"what was achieved, "
               "in <=8 words\"} if the goal is visibly achieved — "
@@ -58,6 +60,36 @@ def ollama_chat(messages, ollama, model, timeout=240):
     if resp.status != 200:
         raise RuntimeError(f"ollama {resp.status}: {data[:200]!r}")
     return json.loads(data)["message"]["content"]
+
+
+def classify_intent(text, ollama, model):
+    """Small-model fuzzy route: on a grammar miss, the local model maps
+    the utterance into the FIXED intent enum only — it can never invent
+    an action. Anything odd returns None and the VLM tier decides."""
+    try:
+        out = ollama_chat([
+            {"role": "system", "content": intents.CLASSIFY_SYS},
+            {"role": "user", "content": text}], ollama, model)
+    except Exception:
+        return None
+    return intents.parse_classify_reply(out)
+
+
+def resolve_intent(text, ollama, model, progress=lambda _s: None):
+    """The shared routing order every host uses — regex grammar, then
+    the controller's route-memory hint, then the model router. Returns
+    (intent, via, recalled_src); intent may be None (VLM tier)."""
+    intent = intents.parse(text)
+    if intent:
+        return intent, "grammar", None
+    intent, recalled = intents.route_hint()
+    if intent:
+        return intent, "recall", recalled
+    # The small model gets one shot at the fixed intent enum before
+    # the VLM tier pays real steps.
+    progress("routing request")
+    intent = classify_intent(text, ollama, model)
+    return intent, ("router" if intent else None), None
 
 
 def parse_action(raw):

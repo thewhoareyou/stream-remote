@@ -1,14 +1,20 @@
-"""Regression: /v1/task must not 500 on the negation check or a plain
-request. The d938fb3 build called ledger.negated() on a Ledger
-INSTANCE — the function lives at module scope — so every task
-returned HTTP 500 ("Remote offline" on the phone) with tests green.
-Exercise the handler directly."""
+"""Regression: /v1/task must not 500 on the negation check, a plain
+request, or the completion write. The d938fb3 build called
+ledger.negated() on a Ledger INSTANCE — the function lives at module
+scope — so every task returned HTTP 500 ("Remote offline" on the
+phone) with tests green. The same shape returned at the completion
+write as ver=ledger.ACTION_VER: worker ran, then 500, with the retry
+repeating a completed action. Exercise the handler directly, armed,
+with a real interaction ID and a stub worker."""
 import asyncio
+import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 
+os.environ["STREAM_REMOTE_PERSONALITY"] = "agent"  # no bridge host here
 os.environ.setdefault("STREAM_REMOTE_SOCK",
                       os.path.join(tempfile.gettempdir(), "sr-test-task.sock"))
 os.environ.setdefault("STREAM_REMOTE_SESSION", "test-session-marker")
@@ -33,6 +39,22 @@ class Req:
         return self._body
 
 
+# A stand-in for agent/agent.py: prints one JSON result line. Text
+# containing "failworker" yields an unsuccessful reply.
+STUB_AGENT = """import json, sys
+t = sys.argv[1] if len(sys.argv) > 1 else ''
+if 'failworker' in t:
+    print(json.dumps({'status': 'fail', 'code': 'not_found',
+                      'message': 'no dice'}))
+else:
+    print(json.dumps({'status': 'ok', 'code': 'done',
+                      'message': 'did it',
+                      'resolved': {'via': 'grammar',
+                                   'intent': {'kind': 'search',
+                                              'q': 'bluey'}}}))
+"""
+
+
 @unittest.skipIf(app is None, "fastapi not importable here")
 class TestTaskEndpoint(unittest.TestCase):
     def _post(self, body):
@@ -52,6 +74,78 @@ class TestTaskEndpoint(unittest.TestCase):
     def test_plain_request_passes_negation_gate(self):
         res = self._post({"text": "open youtube"})
         self.assertEqual(res.status_code, 423)  # disarmed, not 500
+
+
+@unittest.skipIf(app is None, "fastapi not importable here")
+class TestTaskCompletionWrite(unittest.TestCase):
+    """An armed task with a real interaction ID runs the worker and
+    records the outcome. The ver= write once raised AttributeError ->
+    HTTP 500 *after* the action completed — and 'Remote offline' on the
+    phone invited a retry that repeats it."""
+
+    def setUp(self):
+        app._armed_until = time.time() + 60
+        self._saved_agent = os.environ.get("STREAM_REMOTE_AGENT")
+        self._saved_recall = app.ROUTE_RECALL
+        fd, self._stub = tempfile.mkstemp(suffix=".py")
+        with os.fdopen(fd, "w") as f:
+            f.write(STUB_AGENT)
+        os.environ["STREAM_REMOTE_AGENT"] = self._stub
+        self._ix = 0
+
+    def tearDown(self):
+        app._armed_until = 0.0
+        app.ROUTE_RECALL = self._saved_recall
+        if self._saved_agent is None:
+            os.environ.pop("STREAM_REMOTE_AGENT", None)
+        else:
+            os.environ["STREAM_REMOTE_AGENT"] = self._saved_agent
+        os.unlink(self._stub)
+
+    def _ix_id(self, n):
+        return f"123e4567-e89b-12d3-a456-42661417{n:04d}"
+
+    def _task(self, text, interaction=True):
+        self._ix += 1
+        body = {"text": text}
+        if interaction:
+            body["interaction"] = self._ix_id(self._ix)
+        return asyncio.run(app.task(Req(body), login="tester"))
+
+    def _row(self, interaction):
+        return app.ledger._conn.execute(
+            "SELECT status, code, route, op, ver FROM interactions"
+            " WHERE interaction_id=?", (interaction,)).fetchone()
+
+    def test_ok_worker_writes_versioned_row_and_returns_200(self):
+        res = self._task("search for bluey")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(json.loads(res.body)["status"], "ok")
+        row = self._row(self._ix_id(1))
+        self.assertIsNotNone(row)
+        self.assertEqual(row[0], "ok")
+        self.assertEqual(row[2], "task:grammar:search")
+        self.assertEqual(row[4], app.ACTION_VER)
+
+    def test_fail_worker_still_records_and_returns_200(self):
+        res = self._task("failworker thing")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(json.loads(res.body)["status"], "fail")
+        row = self._row(self._ix_id(2))
+        self.assertEqual(row[0], "fail")
+        self.assertEqual(row[4], app.ACTION_VER)
+
+    def test_recall_disabled_same_path(self):
+        app.ROUTE_RECALL = False
+        res = self._task("search for bluey")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(json.loads(res.body)["status"], "ok")
+        self.assertIsNotNone(self._row(self._ix_id(3)))
+
+    def test_no_interaction_id_still_200(self):
+        res = self._task("search for bluey", interaction=False)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(json.loads(res.body)["status"], "ok")
 
 
 if __name__ == "__main__":

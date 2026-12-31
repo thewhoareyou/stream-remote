@@ -324,8 +324,9 @@ def try_intent(m, intent):
     inside the managed Firefox window."""
     kind = intent["kind"]
     if kind == "needs_title":
+        svc = intent.get("service") or "YouTube"
         return {"status": "unsupported", "code": "needs_title",
-                "message": "Which video should I play on YouTube?"}
+                "message": f"Which video should I play on {svc}?"}
     if kind == "youtube_play":
         return recipe_youtube(m, intent["q"])
     if kind == "youtube_search":

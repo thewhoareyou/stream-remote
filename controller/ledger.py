@@ -64,11 +64,24 @@ _VER_GATED = {"youtube_play", "youtube_search", "media_play",
 # "please"/"hey" and trailing "please" are ASR padding. Non-ASCII word
 # characters are kept: "猫" and "犬" are different requests.
 _LEAD_FILLER = {"please", "thanks", "thank", "hey", "ok", "okay", "um",
-                "uh", "just", "would", "could", "can", "you"}
+                "uh", "just", "would", "could", "can", "you", "will",
+                "do", "does", "should"}
 # Tail stripping is single-word padding only — "thank"/"you" end too
 # many real titles ("I Want to Thank You", "Someone Like You") to be
 # treated as padding, and a trailing "thank you" never splits.
 _TAIL_FILLER = {"please", "thanks", "ok", "okay", "kindly"}
+
+# Destinations the media/youtube kinds own. Mirrors the SERVICES table
+# in agent/intents.py — keep them in sync. A generic recipe (open /
+# go_to / search) must never absorb "on youtube" into its argument:
+# stored "search for the weather" + new "could you search for Frozen
+# on YouTube" once recalled a Google query for "Frozen on YouTube".
+# And a generic row that names a destination was mislabeled at write
+# time — it can't replay either. Media kinds are exempt: naming the
+# destination IS their argument contract.
+_DEST_TAIL = re.compile(
+    r"\bon\s+(?:youtube|netflix|hulu|twitch|spotify|disney)\b", re.I)
+_NON_MEDIA = {"open", "go_to", "search"}
 
 # A negated utterance is never a request to act. Leading drops match the
 # phone's own guard; mid-phrase forms catch what it passes through —
@@ -294,6 +307,8 @@ class Ledger:
                 continue
             if parts[2] in ("media_play", "media_search") and not svc:
                 continue  # pre-service-column row — can't verify it
+            if parts[2] in _NON_MEDIA and _DEST_TAIL.search(phr):
+                continue  # mislabeled row — a destination belongs to a media_* kind
             if parts[2] in _VER_GATED and not ver:
                 # Written before the action-version column — the old
                 # wording can't establish search-vs-play, so the row
@@ -326,6 +341,8 @@ class Ledger:
             w0 = new_core[len(pre)][1]
             w1 = new_core[len(pre) + mid - 1][1]
             arg = " ".join(new_words[w0:w1 + 1])
+            if parts[2] in _NON_MEDIA and _DEST_TAIL.search(arg):
+                continue  # the generic recipe absorbed the destination
             hit = {"kind": parts[2], param: arg, "src": iid}
             if parts[2] in ("media_play", "media_search"):
                 hit["service"] = svc

@@ -152,7 +152,9 @@ def open_thing(name, prefer_url=False):
                               and " " not in name):
         url = name if "://" in name else f"https://{name}"
         _progress(f"opening {url}")
-        subprocess.run(["open", url], timeout=15)
+        err = _open_url(url)
+        if err:
+            return _result("launch_failed", err, status="fail")
         return _result("opened", f"Opened {name}.")
     apps = []
     for d in APP_DIRS:
@@ -178,7 +180,9 @@ def open_thing(name, prefer_url=False):
     url = intents.site_url(name)
     if url:
         _progress(f"opening {url}")
-        subprocess.run(["open", url], timeout=15)
+        err = _open_url(url)
+        if err:
+            return _result("launch_failed", err, status="fail")
         return _result("opened", f"Opened {url}.")
     return _result("not_found",
                    f"No app, URL, or path matching {name!r}.",
@@ -494,7 +498,8 @@ def main():
     kind = intent["kind"] if intent else None
     if kind == "needs_title":
         r = _result("needs_title",
-                    "Which video should I play on YouTube?",
+                    "Which video should I play on "
+                    f"{intent.get('service') or 'YouTube'}?",
                     status="unsupported")
     elif kind == "devin":
         r = devin_task(intent["text"])

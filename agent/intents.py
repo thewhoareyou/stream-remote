@@ -110,8 +110,13 @@ _SITE_TAIL = re.compile(r"\s+(?:website|site)\s*$", re.I)
 # bare "you" never is — so "Someone Like You" keeps its "you" while
 # "jazz please" still cleans. A title made only of politeness words
 # ("Thank You", "Please Please Please") stays whole.
+# Leading politeness and modal openers strip before parsing — "could
+# you search for X on youtube" is the same request as "search for X on
+# youtube". Without them a polite variation missed the grammar and
+# fell into recall, where a generic recipe absorbed the destination.
 _LEAD_FILLER = re.compile(
-    r"^(?:\s*(?:please|kindly|just|actually|basically|hey|um|uh)\b)+",
+    r"^(?:\s*(?:please|kindly|just|actually|basically|hey|um|uh|could|"
+    r"would|will|can|do|does|should|you)\b)+",
     re.I)
 # Only single-word padding strips from a captured arg's tail — "thank
 # you"/"thank"/"you" are too title-shaped to eat ("I Want to Thank
@@ -163,6 +168,11 @@ def parse(text):
             # its tail still gets the politeness pass.
             q = m.group("t").strip()
             v = (m.groupdict().get("v") or "").split()
+            # "search for" with nothing after it: the optional word
+            # backtracks and the literal "for" lands in the capture.
+            if (q.lower() == "for"
+                    and v and v[0].lower() in _SEARCH_VERBS):
+                return {"kind": "needs_title"}
             kind = ("youtube_search"
                     if v and v[0].lower() in _SEARCH_VERBS
                     else "youtube_play")
@@ -179,6 +189,9 @@ def parse(text):
                 if i == 2:
                     q = _arg_clean(q)
                 v = (m.groupdict().get("v") or "").split()
+                if (q.lower() == "for"
+                        and v and v[0].lower() in _SEARCH_VERBS):
+                    return {"kind": "needs_title", "service": svc}
                 kind = ("media_search"
                         if v and v[0].lower() in _SEARCH_VERBS
                         else "media_play")
@@ -319,7 +332,7 @@ def service_key(s):
     """Normalize a spoken service name to its SERVICES alias key —
     'Disney+' -> 'disney plus'. Anything off the explicit alias list
     returns None: 'disneyland' is not Disney+."""
-    s = re.sub(r"\s+", " ", s.lower().strip().rstrip("."))
+    s = re.sub(r"\s+", " ", s.lower().strip().rstrip(".,!?"))
     s = _SVC_ALIASES.get(s, s)
     return s if s in SERVICES else None
 
@@ -331,7 +344,7 @@ def site_url(name):
     Plus' and 'open Bluey season two' once became blueyondisneyplus.com
     and blueyseasontwo.com."""
     site = re.sub(r"^(?:the|a|an)\s+", "",
-                  name.lower().strip().rstrip("."))
+                  name.lower().strip().rstrip(".,!?"))
     if site in SITES:
         return SITES[site]
     if re.fullmatch(r"[\w.-]+\.(com|net|org|io|dev|tv|app|ai|co|me)",

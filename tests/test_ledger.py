@@ -263,6 +263,61 @@ class TestLedger(unittest.TestCase):
         self.assertEqual(hit["kind"], "media_search")
         self.assertEqual(hit["service"], "disney plus")
 
+    def test_match_route_generic_recipe_cant_absorb_a_destination(self):
+        # Round-8: stored 'search for the weather' + new 'could you
+        # search for Frozen on YouTube' recalled a Google query for
+        # 'Frozen on YouTube' plus a click instruction — the generic
+        # frame matched and 'on youtube' landed in the extracted arg.
+        # The destination belongs to a media_* kind; the hit drops.
+        self.up(
+            "a" * 36, phrase="search for the weather",
+            route="task:router:search", op="the weather", status="ok")
+        self.up(
+            "b0" + "0" * 34, phrase="open quest diagnostics",
+            route="task:router:open", op="quest diagnostics",
+            status="ok")
+        for phr in ("could you search for frozen on youtube",
+                    "search for frozen on youtube",
+                    "search for the weather on disney plus",
+                    "open bluey on disney plus"):
+            self.assertIsNone(self.ledger.match_route(phr), phr)
+        # an ordinary web search still recalls — no destination named
+        hit = self.ledger.match_route("search for cats")
+        self.assertEqual(hit["kind"], "search")
+        self.assertEqual(hit["q"], "cats")
+        # and a media recipe is untouched — naming the destination IS
+        # its argument contract; the generic row just can't win it
+        self.up(
+            "b" * 36, phrase="search for bluey on youtube",
+            route="task:grammar:youtube_search", op="bluey",
+            status="ok")
+        hit = self.ledger.match_route("search for frozen on youtube")
+        self.assertEqual(hit["kind"], "youtube_search")
+        self.assertEqual(hit["q"], "frozen")
+
+    def test_match_route_skips_mislabeled_generic_destination_rows(self):
+        # A generic-kind row whose stored phrase names a service was
+        # mislabeled at write time — verbatim repeats can't replay it.
+        self.up(
+            "a" * 36, phrase="open frozen on disney plus",
+            route="task:router:open", op="frozen on disney plus",
+            status="ok")
+        self.up(
+            "b" * 36, phrase="search for frozen on youtube",
+            route="task:router:search", op="frozen on youtube",
+            status="ok")
+        self.assertIsNone(
+            self.ledger.match_route("open frozen on disney plus"))
+        # the same phrase under a media kind still recalls — and the
+        # mislabeled row can never win ordering either
+        self.up(
+            "c" * 36, phrase="search for frozen on youtube",
+            route="task:grammar:youtube_search", op="frozen",
+            status="ok")
+        hit = self.ledger.match_route("search for frozen on youtube")
+        self.assertEqual(hit["kind"], "youtube_search")
+        self.assertEqual(hit["src"], "c" * 36)
+
     def test_match_route_never_replays_episode_args(self):
         # The review's bug: Jaccard matched "season 1 episode 2" to a
         # stored "...episode 1" recipe at 0.875 and served episode 1.

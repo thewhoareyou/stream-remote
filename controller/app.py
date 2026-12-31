@@ -26,7 +26,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from bridge import Bridge
-from ledger import Ledger, negated
+from ledger import ACTION_VER, Ledger, negated
 
 SOCK = os.environ.get(
     "STREAM_REMOTE_SOCK",
@@ -585,7 +585,7 @@ async def task(req: Request, login=Depends(auth)):
             route=route,
             op=op if LOG_UTTERANCES else None,
             service=service,
-            ver=ledger.ACTION_VER,
+            ver=ACTION_VER,
             source=result.get("recalled"))
     return JSONResponse(status_code=200, content={
         "status": result.get("status", "unknown"),

@@ -229,6 +229,46 @@ class TestIntentOrdering(unittest.TestCase):
             self.assertEqual(r["kind"], "youtube_play", t)
             self.assertEqual(r["q"], q, t)
 
+    def test_polite_modals_reach_the_grammar(self):
+        # 'could you ...' once missed every pattern and fell into
+        # recall, where a generic search recipe absorbed the explicit
+        # destination ('Frozen on YouTube' googled + click).
+        r = intents.parse("could you search for frozen on youtube")
+        self.assertEqual(r["kind"], "youtube_search")
+        self.assertEqual(r["q"], "frozen")
+        r = intents.parse("would you play jazz on youtube")
+        self.assertEqual(r["kind"], "youtube_play")
+        self.assertEqual(r["q"], "jazz")
+        r = intents.parse("can you open bluey on disney plus")
+        self.assertEqual(r["kind"], "media_play")
+        self.assertEqual(r["service"], "disney plus")
+
+    def test_destination_punctuation_does_not_break_aliases(self):
+        # 'open youtube!' / 'go to netflix?' once left Google open —
+        # terminal punctuation normalizes at the destination match.
+        self.assertEqual(intents.site_url("youtube!"),
+                         intents.SITES["youtube"])
+        self.assertEqual(intents.site_url("netflix?"),
+                         intents.SITES["netflix"])
+        r = intents.parse("open youtube!")
+        self.assertEqual(intents.site_url(r["thing"]),
+                         intents.SITES["youtube"])
+        # a real app name keeps working ('Hook.')
+        self.assertIsNotNone(intents.site_url("example.com."))
+
+    def test_search_for_with_no_title_asks_for_one(self):
+        # 'open youtube and search for' — the optional word
+        # backtracked and the literal 'for' became the query.
+        r = intents.parse("open youtube and search for")
+        self.assertEqual(r["kind"], "needs_title")
+        r = intents.parse("open netflix and search for")
+        self.assertEqual(r["kind"], "needs_title")
+        self.assertEqual(r["service"], "netflix")
+        # control: a title that genuinely begins 'for ...'
+        r = intents.parse("search for for all mankind on youtube")
+        self.assertEqual(r["kind"], "youtube_search")
+        self.assertEqual(r["q"], "for all mankind")
+
     def test_plain_text_returns_none(self):
         self.assertIsNone(intents.parse("how tall is the eiffel tower"))
 

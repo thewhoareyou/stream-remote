@@ -154,13 +154,17 @@ Bridge host also needs:
 5. Load the extension if not auto-installed (about:debugging ->
    This Firefox -> Load Temporary Add-on -> firefox/manifest.json)
 6. Fill contracts/catalog.json with your series-page URLs.
+7. For the VLM task tier, deploy/linux/ollama.sh installs a
+   user-level Ollama (no sudo) and pulls the pointer model.
 NEXT
 else
     cat <<'NEXT'
 Agent host notes:
 4. The VLM tier needs a Firefox launched with -marionette (port 2828);
    deterministic recipes that don't need a browser work without it.
-5. Phrase grammar is shared across hosts (agent/intents.py); what the
+5. The VLM tier also needs a local Ollama — deploy/linux/ollama.sh
+   installs it user-level (no sudo) and pulls the pointer model.
+6. Phrase grammar is shared across hosts (agent/intents.py); what the
    actions can touch is marionette-scoped to that browser window.
 NEXT
 fi

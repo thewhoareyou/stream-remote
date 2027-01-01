@@ -18,10 +18,7 @@ import android.widget.EditText
 import android.app.AlertDialog
 import android.widget.Spinner
 import android.widget.TextView
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.Executors
-import javax.net.ssl.SSLException
 
 /**
  * Button remote + pairing screen. First run: enter endpoint + token.
@@ -368,6 +365,10 @@ class MainActivity : Activity() {
                 RemoteClient.state(this@MainActivity)
             }.getOrNull()?.optJSONObject("capabilities") ?: return@execute
             val mediaOps = caps.optBoolean("media_ops", true)
+            // Reachable+authorized (the 200 above), media-capable and
+            // browser-ready are three separate facts — a Mac can be
+            // fully ready with no Firefox bridge.
+            val browserUp = caps.optBoolean("browser_connected", true)
             runOnUiThread {
                 val vis = if (mediaOps) View.VISIBLE else View.GONE
                 findViewById<Button>(R.id.btn_bluey).visibility = vis
@@ -376,6 +377,9 @@ class MainActivity : Activity() {
                 if (!mediaOps)
                     lastResult.text =
                         "This host has no media controls — voice tasks only"
+                else if (!browserUp)
+                    lastResult.text = "Firefox disconnected — open the " +
+                        "managed Firefox window"
             }
         }
     }
@@ -437,39 +441,56 @@ class MainActivity : Activity() {
         }
         findViewById<TextView>(R.id.pair_status).text = "Checking endpoint…"
         netExec.execute {
-            // Probe GET /v1/state with the token: a CA-valid cert just
-            // works; an SSL failure on a self-signed LAN host offers to
-            // pin the presented cert (TOFU).
-            var pin: String? = null
-            var httpCode = -1
-            try {
-                val c = URL("$endpoint/v1/state").openConnection()
-                        as HttpURLConnection
-                c.connectTimeout = 5_000; c.readTimeout = 5_000
-                c.setRequestProperty("Authorization", "Bearer $token")
-                httpCode = c.responseCode
-            } catch (e: SSLException) {
-                pin = RemoteClient.serverCertFingerprint(endpoint)
-            } catch (e: Exception) {
-                httpCode = -1
-            }
-            val p = pin
-            runOnUiThread {
-                val name = label.ifEmpty { "host" }
-                when {
-                    p != null -> confirmPin(label, endpoint, token, p)
-                    else -> {
-                        PairingStore.save(this, label, endpoint, token)
-                        showRemote()
-                        lastResult.text = when {
-                            httpCode in 200..299 -> "Paired + verified: $name"
-                            httpCode == 401 || httpCode == 403 ->
-                                "Saved: $name (token rejected — check token)"
-                            else -> "Saved offline: $name " +
-                                "(unreachable — checked on first command)"
-                        }
+            // Authenticated /v1/state probe before ANYTHING is saved:
+            // a CA-valid cert answers directly; a TLS failure on a
+            // self-signed LAN host offers to pin the presented cert.
+            when (val p = RemoteClient.probe(endpoint, token, null)) {
+                is RemoteClient.Probe.CertMismatch -> {
+                    val pin = RemoteClient.serverCertFingerprint(endpoint)
+                    runOnUiThread {
+                        if (pin != null)
+                            confirmPin(label, endpoint, token, pin)
+                        else findViewById<TextView>(R.id.pair_status).text =
+                            "Unreachable — check the address"
                     }
                 }
+                else -> runOnUiThread {
+                    finishPairing(label, endpoint, token, null, p)
+                }
+            }
+        }
+    }
+
+    /** One mapping, both cert paths: Connected only on a valid
+     *  /v1/state response. A wrong token, changed cert or dead host
+     *  each keeps its own actionable state — and a changed cert saves
+     *  nothing. */
+    private fun finishPairing(label: String, endpoint: String,
+                              token: String, pin: String?,
+                              p: RemoteClient.Probe) {
+        val name = label.ifEmpty { "host" }
+        val pinned = if (pin != null) " (cert pinned)" else ""
+        when (p) {
+            is RemoteClient.Probe.Connected -> {
+                PairingStore.save(this, label, endpoint, token, pin)
+                showRemote()
+                lastResult.text = "Connected$pinned: $name"
+            }
+            is RemoteClient.Probe.AuthRejected -> {
+                PairingStore.save(this, label, endpoint, token, pin)
+                showRemote()
+                lastResult.text =
+                    "Saved$pinned: $name — token rejected (check token)"
+            }
+            is RemoteClient.Probe.Unreachable -> {
+                PairingStore.save(this, label, endpoint, token, pin)
+                showRemote()
+                lastResult.text = "Saved offline$pinned: $name " +
+                    "(unreachable — checked on first command)"
+            }
+            is RemoteClient.Probe.CertMismatch -> {
+                findViewById<TextView>(R.id.pair_status).text =
+                    "Certificate changed between probes — not saved"
             }
         }
     }
@@ -483,10 +504,17 @@ class MainActivity : Activity() {
                 "the host, then trust to pin it — future connections " +
                 "accept only this cert.")
             .setPositiveButton("Trust & pair") { _, _ ->
-                PairingStore.save(this, label, endpoint, token, pin)
-                showRemote()
-                lastResult.text =
-                    "Paired (cert pinned): ${label.ifEmpty { "host" }}"
+                findViewById<TextView>(R.id.pair_status).text =
+                    "Verifying with pinned cert…"
+                netExec.execute {
+                    // Trust established — now prove the credentials on
+                    // that exact host+cert before saving or claiming
+                    // success.
+                    val p = RemoteClient.probe(endpoint, token, pin)
+                    runOnUiThread {
+                        finishPairing(label, endpoint, token, pin, p)
+                    }
+                }
             }
             .setNegativeButton("Cancel") { _, _ ->
                 findViewById<TextView>(R.id.pair_status).text =

@@ -12,6 +12,7 @@ import java.util.UUID
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLException
 import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.X509TrustManager
 
@@ -86,6 +87,43 @@ object RemoteClient {
         (c.serverCertificates?.firstOrNull() as? X509Certificate)
             ?.let { fingerprint(it) }
     }.getOrNull()
+
+    /** Pairing verification: authenticated GET /v1/state with an
+     *  EXPLICIT endpoint/token/cert — called before anything is stored.
+     *  Reachable, authorized and browser-ready are separate facts;
+     *  Connected means a valid 2xx response, nothing else. */
+    sealed class Probe {
+        data class Connected(val body: String) : Probe()
+        data class AuthRejected(val code: Int) : Probe()
+        data object CertMismatch : Probe()
+        data object Unreachable : Probe()
+    }
+
+    fun probe(endpoint: String, token: String, pin: String?): Probe {
+        return try {
+            val c = (URL("$endpoint/v1/state").openConnection()
+                    as HttpURLConnection).apply {
+                if (this is HttpsURLConnection && pin != null) {
+                    sslSocketFactory = pinnedFactory(pin)
+                    hostnameVerifier = HostnameVerifier { _, _ -> true }
+                }
+                connectTimeout = CONNECT_MS
+                readTimeout = CONNECT_MS
+                setRequestProperty("Authorization", "Bearer $token")
+            }
+            when (val rc = c.responseCode) {
+                in 200..299 -> Probe.Connected(
+                    c.inputStream.readBytes().toString(Charsets.UTF_8))
+                401, 403 -> Probe.AuthRejected(rc)
+                else -> Probe.Unreachable
+            }
+        } catch (e: SSLException) {
+            // pin mismatch (or any TLS failure) — not a verifiable host
+            Probe.CertMismatch
+        } catch (e: Exception) {
+            Probe.Unreachable
+        }
+    }
 
     private fun conn(ctx: Context, path: String,
                      host: PairingStore.Host? = null): HttpURLConnection {

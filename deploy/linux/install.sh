@@ -28,10 +28,12 @@ done
 if [ -z "$ROLE" ]; then
     if [ -t 0 ]; then
         echo "Install this host as:"
-        echo "  1) agent  — controller + task agent (minimal)"
-        echo "  2) bridge — managed-Firefox media bridge (extension + native host)"
+        echo "  1) bridge — watch + control videos in a managed Firefox" \
+             "(recommended: YouTube/Disney+, extension + native host)"
+        echo "  2) agent  — controller + task agent only (minimal, no" \
+             "playback buttons)"
         read -r -p "choice [1]: " c
-        [ "$c" = "2" ] && ROLE=bridge || ROLE=agent
+        [ "$c" = "2" ] && ROLE=agent || ROLE=bridge
     else
         ROLE=agent
         echo "no tty — defaulting to --agent (rerun with --bridge for the media bridge)"

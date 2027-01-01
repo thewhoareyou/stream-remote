@@ -19,8 +19,6 @@ Download **Stream-Remote.apk** from the [latest release](https://github.com/thew
 
 You should see **Add host**. Leave it open.
 
-> **Switching from a self-built debug APK?** Android refuses signature changes — the release build will NOT install over a differently signed one. Before uninstalling the old build, note your host addresses and pairing tokens: uninstalling clears saved pairings.
-
 <details>
 <summary>Prefer to build it yourself? (Android Studio / Gradle)</summary>
 

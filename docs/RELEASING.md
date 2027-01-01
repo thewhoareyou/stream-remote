@@ -32,7 +32,7 @@ refuses signature changes and users must uninstall (losing pairings).
 Record the certificate fingerprint here after setup (public data — the
 same fingerprint ships inside every APK):
 
-    release certificate SHA-256: <paste fingerprint>
+    release certificate SHA-256: 4517B43A6A44A35923465640FD6DB6799500A9689B287D8D106219C5BEE00E0C
 
 ## Making a release
 

@@ -43,7 +43,15 @@ for c in python3 openssl uuidgen; do
 done
 if [ -n "$MISSING" ]; then
     echo "missing prerequisites:$MISSING" >&2
-    echo "  Debian/Ubuntu/Mint: sudo apt install python3-venv openssl uuid-runtime" >&2
+    if command -v apt >/dev/null; then
+        echo "  sudo apt install python3-venv openssl uuid-runtime" >&2
+    elif command -v dnf >/dev/null; then
+        echo "  sudo dnf install python3 openssl util-linux" >&2
+    elif command -v pacman >/dev/null; then
+        echo "  sudo pacman -S python openssl util-linux" >&2
+    elif command -v zypper >/dev/null; then
+        echo "  sudo zypper install python3 openssl util-linux" >&2
+    fi
     exit 1
 fi
 
@@ -77,8 +85,12 @@ if ! "$REPO/.venv/bin/python" -c 'pass' 2>/dev/null; then
     # absolute shebangs and fails exec — always rebuild)
     rm -rf "$REPO/.venv"
     python3 -m venv "$REPO/.venv" || {
-        echo "venv creation failed — Debian/Ubuntu/Mint needs:" >&2
-        echo "    sudo apt install python3-venv" >&2
+        echo "venv creation failed" >&2
+        if command -v apt >/dev/null; then
+            echo "    sudo apt install python3-venv" >&2
+        elif command -v dnf >/dev/null; then
+            echo "    sudo dnf install python3" >&2
+        fi
         exit 1; }
 fi
 "$REPO/.venv/bin/pip" install -q -r "$REPO/controller/requirements.txt"

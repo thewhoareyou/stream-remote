@@ -61,6 +61,20 @@ fi
 grep -q '^STREAM_REMOTE_SETUP=' "$ENV_FILE" \
     || echo "STREAM_REMOTE_SETUP=complete" >> "$ENV_FILE"
 
+# firewalld (Fedora/RHEL default) silently drops inbound :8787 — the
+# phone can never reach a LAN-HTTPS controller until the port is open.
+if grep -q '^STREAM_REMOTE_TLS_CERT=.\+' "$ENV_FILE" \
+   && command -v firewall-cmd >/dev/null \
+   && systemctl is-active -q firewalld 2>/dev/null; then
+    echo ""
+    echo "NOTE: firewalld is running — open the controller port for LAN"
+    echo "      pairing or the phone cannot reach this machine:"
+    echo "  sudo firewall-cmd --permanent --add-port=8787/tcp"
+    echo "  sudo firewall-cmd --reload"
+    echo "      (or use tailscale serve instead — no firewall change)"
+    echo ""
+fi
+
 if [ "$MODE" = bridge ]; then
     echo "== native messaging manifest =="
     mkdir -p "$NMH"

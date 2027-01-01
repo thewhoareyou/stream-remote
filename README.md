@@ -49,9 +49,21 @@ Copy `app/build/outputs/apk/debug/app-debug.apk` to your phone and open it to in
 
 ### 2. Start Stream Remote on your computer
 
-**Mac — the short version:** [download the source release](https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.0/stream-remote-v0.9.0.tar.gz), double-click it to extract, open the folder and double-click **`Install Stream Remote.command`**. A Terminal window does the rest and the pairing window opens by itself. First time only: install the Command Line Tools once with `xcode-select --install`.
+**Mac — one terminal command** (no git, no account):
 
-**Linux — the short version:** download and extract the same archive, then in a terminal run `deploy/install.sh --bridge` inside the folder.
+```sh
+curl -L https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.0/stream-remote-v0.9.0.tar.gz | tar xz && stream-remote-v0.9.0/deploy/install.sh
+```
+
+Or with no terminal at all: [download the source release](https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.0/stream-remote-v0.9.0.tar.gz), double-click it to extract, open the folder and double-click **`Install Stream Remote.command`**. Either way the pairing window opens by itself. First time only: `xcode-select --install` for the Command Line Tools.
+
+**Linux — one terminal command:**
+
+```sh
+curl -L https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.0/stream-remote-v0.9.0.tar.gz | tar xz && stream-remote-v0.9.0/deploy/install.sh --bridge
+```
+
+(Prereqs once: `sudo apt install python3-venv openssl uuid-runtime`; after install, `deploy/run-firefox.sh` opens the managed window.)
 
 Both install the controller (the program that receives your commands) and keep its data under `~/.config/stream-remote` + `~/.local/share/stream-remote` — the extracted folder can be deleted afterwards.
 

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Stream Remote Setup
+Comment=Pair phones, approve devices, check controller status
+Exec=python3 __STREAM_REMOTE_ROOT__/deploy/desktop/stream-remote-setup.py
+Icon=network-wireless
+Terminal=false
+Categories=Utility;

@@ -109,6 +109,14 @@ if [ "$ROLE" = bridge ]; then
     echo "      run-controller.sh — tie it to your session/display setup)"
 fi
 
+echo "== setup app launcher =="
+mkdir -p "$HOME/.local/share/applications"
+sed "s|__STREAM_REMOTE_ROOT__|$REPO|" \
+    "$REPO/deploy/stream-remote-setup.desktop" \
+    > "$HOME/.local/share/applications/stream-remote-setup.desktop"
+echo "installed -> ~/.local/share/applications/stream-remote-setup.desktop"
+echo "     (search 'Stream Remote Setup' in the applications menu)"
+
 echo "== pairing token =="
 "$REPO/deploy/pairing.sh" || true
 

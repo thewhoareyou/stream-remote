@@ -50,15 +50,15 @@ Copy `app/build/outputs/apk/debug/app-debug.apk` to your phone and open it to in
 **Mac — one terminal command** (no git, no account):
 
 ```sh
-curl -L https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.1/stream-remote-v0.9.1.tar.gz | tar xz && stream-remote-v0.9.1/deploy/install.sh
+curl -L https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.2/stream-remote-v0.9.2.tar.gz | tar xz && stream-remote-v0.9.2/deploy/install.sh
 ```
 
-Or with no terminal at all: [download the source release](https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.1/stream-remote-v0.9.1.tar.gz), double-click it to extract, open the folder and double-click **`Install Stream Remote.command`**. Either way the pairing window opens by itself. First time only: `xcode-select --install` for the Command Line Tools.
+Or with no terminal at all: [download the source release](https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.2/stream-remote-v0.9.2.tar.gz), double-click it to extract, open the folder and double-click **`Install Stream Remote.command`**. Either way the pairing window opens by itself. First time only: `xcode-select --install` for the Command Line Tools.
 
 **Linux — one terminal command:**
 
 ```sh
-curl -L https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.1/stream-remote-v0.9.1.tar.gz | tar xz && stream-remote-v0.9.1/deploy/install.sh --bridge
+curl -L https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.2/stream-remote-v0.9.2.tar.gz | tar xz && stream-remote-v0.9.2/deploy/install.sh --bridge
 ```
 
 (Prereqs once: `sudo apt install python3-venv openssl uuid-runtime`; after install, `deploy/run-firefox.sh` opens the managed window.)
@@ -108,9 +108,9 @@ deploy/run-firefox.sh
 Needs an Apple Silicon Mac on macOS 13+, Xcode Command Line Tools (`xcode-select --install`) and OpenSSL. Download the source release — no git needed — then run the installer from the extracted folder:
 
 ```sh
-curl -LO https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.1/stream-remote-v0.9.1.tar.gz
-tar xzf stream-remote-v0.9.1.tar.gz
-cd stream-remote-v0.9.1
+curl -LO https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.2/stream-remote-v0.9.2.tar.gz
+tar xzf stream-remote-v0.9.2.tar.gz
+cd stream-remote-v0.9.2
 deploy/install.sh
 ```
 

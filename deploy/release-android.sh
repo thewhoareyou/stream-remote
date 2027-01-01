@@ -249,7 +249,7 @@ done
 # on draft assets where `gh release download` does not).
 for f in Stream-Remote.apk Stream-Remote.apk.sha256; do
     url="$(gh release view "$TAG" --repo "$PUB_REPO" --json assets \
-        -q ".assets[] | select(.name==\"$f\") | .url")"
+        -q ".assets[] | select(.name==\"$f\") | .apiUrl")"
     [ -n "$url" ] || die "asset $f missing after upload"
     gh api -H "Accept: application/octet-stream" "$url" > "/tmp/$f.dl"
     cmp -s "/tmp/$f.dl" "$OUT/$f" || die "uploaded $f differs from local"

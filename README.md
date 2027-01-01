@@ -99,6 +99,8 @@ deploy/tls.sh --show
 
 The controller runs in the background.
 
+**Menu-bar app (optional, builds locally):** `deploy/macos/menubar/build-menubar.sh` produces an ad-hoc-signed `StreamRemote.app` — no paid Apple Developer account needed. It is a companion UI only: the controller still does the work and must be running. App launching works with no extra permissions; only `streamremote-helper` needs Screen Recording and Accessibility (asked for when you install it). A signed, notarized Mac download is planned for a later release — the local build is never published.
+
 </details>
 
 ### 3. Pair and try a command

@@ -6,6 +6,7 @@ import SwiftUI
 import AppKit
 import CoreImage.CIFilterBuiltins
 import CryptoKit
+import Security
 
 // One source of truth for local transport — same resolution as
 // deploy/env-paths.sh: https when the env file configures TLS (a TLS
@@ -40,17 +41,22 @@ let CTRL = (TLS_CERT.isEmpty
             ? "http" : "https") + "://127.0.0.1:" +
            (envVars["STREAM_REMOTE_PORT"] ?? "8787")
 
-/// sha256 of a PEM file's DER body — compare to the leaf a TLS
-/// handshake presents: pinning, not trust-all.
+/// sha256 of the LEAF cert in a PEM file — the exact bytes a TLS
+/// handshake presents, hashed the way OpenSSL reports it. Handles
+/// whitespace/CRLF and chain files; rejects anything it can't parse
+/// instead of emitting a wrong pin.
 func pemFingerprint(_ path: String) -> String? {
-    guard let pem = try? String(contentsOfFile: path),
-          let b64 = pem.components(separatedBy: "-----")
-              .dropFirst().first?
-              .replacingOccurrences(of: "CERTIFICATE", with: "")
-              .replacingOccurrences(of: "\n", with: "")
-              .trimmingCharacters(in: .whitespacesAndNewlines),
-          let der = Data(base64Encoded: b64) else { return nil }
-    return SHA256.hash(data: der)
+    guard let pem = try? String(contentsOfFile: path, encoding: .utf8),
+          let start = pem.range(of: "-----BEGIN CERTIFICATE-----"),
+          let end = pem.range(of: "-----END CERTIFICATE-----",
+                              range: start.upperBound..<pem.endIndex)
+    else { return nil }
+    let body = pem[start.upperBound..<end.lowerBound]
+        .filter { !$0.isWhitespace }
+    guard let der = Data(base64Encoded: String(body)),
+          let cert = SecCertificateCreateWithData(nil, der as CFData)
+    else { return nil }
+    return SHA256.hash(data: SecCertificateCopyData(cert) as Data)
         .map { String(format: "%02X", $0) }.joined(separator: ":")
 }
 
@@ -144,15 +150,37 @@ func lanIP() -> String {
     return "127.0.0.1"
 }
 
-func tlsFingerprint() -> String {
-    // the env file knows the cert — the phone pins exactly what the
-    // controller serves
-    let cert = TLS_CERT.isEmpty
-        ? NSHomeDirectory() + "/.local/share/stream-remote/tls/cert.pem"
-        : TLS_CERT
-    guard FileManager.default.fileExists(atPath: cert),
-          let fp = pemFingerprint(cert) else { return "" }
-    return fp.replacingOccurrences(of: ":", with: "")
+/// The URL the PHONE can reach + the pin it should demand there.
+/// - Direct LAN HTTPS: the controller's own TLS cert is the identity —
+///   fingerprint embedded so the phone pins it before redeeming.
+/// - Tailscale Serve: a DIFFERENT cert (and maybe port) fronts the
+///   controller — the phone must use normal CA verification, so no pin.
+/// - Neither configured: pairing can't produce a working code — say so.
+func phoneEndpoint() -> (url: String, pin: String)? {
+    if !TLS_CERT.isEmpty {
+        guard FileManager.default.fileExists(atPath: TLS_CERT),
+              let fp = pemFingerprint(TLS_CERT) else { return nil }
+        return ("https://\(lanIP()):8787",
+                fp.replacingOccurrences(of: ":", with: ""))
+    }
+    // tailscale serve fronts the loopback HTTP listener — ask it for
+    // the phone-facing https URL it publishes.
+    let p = Process(), o = Pipe()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+    p.arguments = ["tailscale", "serve", "status"]
+    p.standardOutput = o; p.standardError = FileHandle.nullDevice
+    guard (try? p.run()) != nil else { return nil }
+    p.waitUntilExit()
+    let text = String(data: o.fileHandleForReading.readDataToEndOfFile(),
+                      encoding: .utf8) ?? ""
+    for word in text.split(whereSeparator: { $0.isWhitespace }) {
+        let w = String(word).trimmingCharacters(
+            in: CharacterSet(charactersIn: "https://"))
+        if w.hasSuffix(".ts.net") || w.contains(".ts.net:") {
+            return ("https://" + w, "")
+        }
+    }
+    return nil
 }
 
 @MainActor
@@ -189,14 +217,27 @@ final class Model: ObservableObject {
         if !inviteID.isEmpty {
             _ = await call("POST", "/v1/pair/cancel", ["invite": inviteID])
         }
-        let ep = "https://\(lanIP()):8787"
+        guard let ep = phoneEndpoint() else {
+            // never emit a code with a missing/empty pin — the phone
+            // would pin nothing at all
+            if !TLS_CERT.isEmpty {
+                statusLine = "TLS configured but cert unreadable " +
+                    "or invalid: \(TLS_CERT) — run deploy/tls.sh"
+            } else {
+                statusLine = "No phone-reachable endpoint — run " +
+                    "deploy/tls.sh or 'tailscale serve' first"
+            }
+            return
+        }
         let res = await call("POST", "/v1/pair/invite", [
-            "endpoint": ep, "fingerprint": tlsFingerprint(),
+            "endpoint": ep.url, "fingerprint": ep.pin,
             "label": Host.current().localizedName ?? "Mac"])
         if let uri = res?["uri"] as? String, let i = res?["invite"] as? String {
             inviteURI = uri
             inviteID = i
             pairing = true
+        } else {
+            statusLine = "Couldn't create an invite — controller offline?"
         }
     }
 

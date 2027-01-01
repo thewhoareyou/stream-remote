@@ -24,11 +24,14 @@ chmod 700 "$RUN"
 
 echo "== build streamremote-helper =="
 swiftc -O "$REPO/agent/macos_helper.swift" -o "$BIN/streamremote-helper"
-# Prefer the self-signed 'streamremote-helper' cert when present:
+# Prefer the self-signed 'streamremote-helper' cert when USABLE:
 # TCC keys grants to identifier+cert, so rebuilds keep their grants.
-# Ad-hoc signing changes identity every build -> grants reset.
-if security find-certificate -c streamremote-helper \
-        ~/Library/Keychains/login.keychain-db >/dev/null 2>&1; then
+# find-certificate alone is wrong here — it matches a cert with NO
+# private key, and signing with that fails. find-identity -v only
+# lists cert+key pairs that can actually sign. A clean Mac has
+# neither -> ad-hoc.
+if security find-identity -v -p codesigning 2>/dev/null \
+        | grep -q 'streamremote-helper'; then
     codesign -s "streamremote-helper" --force \
         "$BIN/streamremote-helper"
     echo "built $BIN/streamremote-helper (cert-signed, grants persist)"
@@ -36,6 +39,8 @@ else
     codesign -s - --force "$BIN/streamremote-helper"
     echo "built $BIN/streamremote-helper (ad-hoc — grants reset on rebuild)"
 fi
+codesign --verify --strict --verbose=2 "$BIN/streamremote-helper" \
+    >/dev/null || { echo "helper failed signature verification" >&2; exit 1; }
 
 if [ ! -f "$RUN/helper.key" ]; then
     uuidgen | tr -d '\n' | tr 'A-Z' 'a-z' > "$RUN/helper.key"

@@ -44,7 +44,11 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
 </dict></plist>
 EOF
 
-codesign --sign - --force "$APP" 2>/dev/null || true
+# ad-hoc is the development signature — but it must still be a REAL
+# signature: a failed codesign must never ship a silently unsigned app
+codesign --sign - --force --timestamp=none "$APP"
+codesign --verify --strict --verbose=2 "$APP" \
+    || { echo "app failed signature verification — not installing" >&2; exit 1; }
 echo "built $APP"
 echo "run it:  open $APP     (menu bar, top-right)"
 echo "install: cp -R $APP ~/Applications/"

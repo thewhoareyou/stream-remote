@@ -175,3 +175,16 @@ Agent host notes:
    actions can touch is marionette-scoped to that browser window.
 NEXT
 fi
+
+# Same UX as the macOS install: end with the setup window open when a
+# desktop session exists (DISPLAY on X11, WAYLAND_DISPLAY on Wayland,
+# moonlight rigs' :99). Headless installs skip it — the menu entry is
+# already installed for later.
+if [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ] \
+   || [ -S /tmp/.X11-unix/X99 ]; then
+    nohup python3 "$REPO/deploy/desktop/stream-remote-setup.py" \
+        >/tmp/stream-remote-setup.log 2>&1 &
+    echo ""
+    echo "opened the Stream Remote Setup window — use it to start the"
+    echo "controller and pair your phone (log: /tmp/stream-remote-setup.log)"
+fi

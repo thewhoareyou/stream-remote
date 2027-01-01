@@ -9,7 +9,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 DIST="$HERE/dist"
 APP="$DIST/Stream Remote.app"
-VERSION="${1:-0.9.2}"
+VERSION="${1:-0.9.3}"
 
 command -v swiftc >/dev/null || {
     echo "missing swiftc — install Xcode Command Line Tools:" >&2

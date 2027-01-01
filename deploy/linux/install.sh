@@ -12,10 +12,6 @@
 #              yourself (or none: recipes that need it will say so).
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
-PROFILE_DIR="$HOME/.mozilla/stream-remote-profile"
-NMH="$HOME/.mozilla/native-messaging-hosts"
-AUTOSTART="$HOME/.config/autostart"
-RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 
 ROLE=""
 for a in "$@"; do
@@ -51,45 +47,35 @@ if [ -n "$MISSING" ]; then
     exit 1
 fi
 
-if [ "$ROLE" = bridge ]; then
-    echo "== native messaging manifest =="
-    mkdir -p "$NMH"
-    sed "s|__STREAM_REMOTE_ROOT__|$REPO|" \
-        "$REPO/native-host/net.stream_remote.bridge.json" \
-        > "$NMH/net.stream_remote.bridge.json"
-    chmod +x "$REPO/native-host/stream_remote_helper.py" \
-             "$REPO/deploy/run-controller.sh" "$REPO/deploy/run-firefox.sh"
-    echo "installed -> $NMH/net.stream_remote.bridge.json"
-
-    echo "== dedicated profile dir =="
-    mkdir -p "$PROFILE_DIR"
-    echo "profile dir: $PROFILE_DIR"
-fi
-
 . "$REPO/deploy/env-paths.sh"
-ENV_FILE="$(sr_env_file "$REPO")"
-DATA_DIR="$(sr_data_dir)"
 
-echo "== controller env =="
-FRESH_ENV=0
-if [ ! -f "$ENV_FILE" ]; then
-    mkdir -p "$(dirname "$ENV_FILE")" "$DATA_DIR"
-    sed -e "s|__STREAM_REMOTE_ROOT__|$REPO|g" \
-        -e "s|__RUNTIME_DIR__|$RUNTIME_DIR|g" \
-        -e "s|__DATA_DIR__|$DATA_DIR|g" \
-        "$REPO/deploy/controller.env.example" \
-        > "$ENV_FILE"
-    echo "STREAM_REMOTE_PERSONALITY=$ROLE" >> "$ENV_FILE"
-    chmod 600 "$ENV_FILE"
-    FRESH_ENV=1
-    echo "wrote $ENV_FILE"
-else
-    echo "controller.env already exists — leaving it ($ENV_FILE)"
+# An extracted archive is transient — relocate the runtime to the
+# persistent per-user dir BEFORE anything references the source path.
+# A git checkout stays put (it IS the managed location).
+RUNTIME="$(sr_runtime_dir "$REPO")"
+if [ "$RUNTIME" != "$REPO" ]; then
+    echo "== runtime =="
+    mkdir -p "$RUNTIME"
+    for d in controller agent deploy native-host firefox; do
+        if command -v rsync >/dev/null; then
+            rsync -a --delete "$REPO/$d/" "$RUNTIME/$d/"
+        else
+            rm -rf "$RUNTIME/$d" && cp -R "$REPO/$d" "$RUNTIME/$d"
+        fi
+    done
+    # contracts/ holds user edits (catalog) — never overwrite it
+    [ -f "$RUNTIME/contracts/catalog.json" ] || \
+        cp -R "$REPO/contracts" "$RUNTIME/"
+    cp "$REPO/README.md" "$REPO/LICENSE" "$RUNTIME/" 2>/dev/null || true
+    echo "runtime installed -> $RUNTIME (source folder can be removed)"
+    REPO="$RUNTIME"
 fi
 
 echo "== python venv deps =="
-if [ ! -x "$REPO/.venv/bin/python" ]; then
-    echo "creating $REPO/.venv"
+if ! "$REPO/.venv/bin/python" -c 'pass' 2>/dev/null; then
+    # missing OR stale/partial (a venv copied across machines keeps
+    # absolute shebangs and fails exec — always rebuild)
+    rm -rf "$REPO/.venv"
     python3 -m venv "$REPO/.venv" || {
         echo "venv creation failed — Debian/Ubuntu/Mint needs:" >&2
         echo "    sudo apt install python3-venv" >&2
@@ -98,34 +84,12 @@ fi
 "$REPO/.venv/bin/pip" install -q -r "$REPO/controller/requirements.txt"
 echo "deps ok"
 
-if [ "$ROLE" = bridge ]; then
-    echo "== desktop autostart entry =="
-    mkdir -p "$AUTOSTART"
-    sed "s|__STREAM_REMOTE_ROOT__|$REPO|" \
-        "$REPO/deploy/stream-remote.desktop" \
-        > "$AUTOSTART/stream-remote.desktop"
-    echo "installed -> $AUTOSTART/stream-remote.desktop"
-    echo "     (controller starts with the desktop session that runs"
-    echo "      run-controller.sh — tie it to your session/display setup)"
-fi
-
-echo "== setup app launcher =="
-mkdir -p "$HOME/.local/share/applications"
-sed "s|__STREAM_REMOTE_ROOT__|$REPO|" \
-    "$REPO/deploy/stream-remote-setup.desktop" \
-    > "$HOME/.local/share/applications/stream-remote-setup.desktop"
-echo "installed -> ~/.local/share/applications/stream-remote-setup.desktop"
-echo "     (search 'Stream Remote Setup' in the applications menu)"
-
-echo "== pairing token =="
-"$REPO/deploy/pairing.sh" || true
-
-echo "== LAN TLS (no-tailscale path) =="
-if [ "$FRESH_ENV" = 1 ]; then
-    "$REPO/deploy/tls.sh" --install-env "$ENV_FILE"
-else
-    "$REPO/deploy/tls.sh" --show || true
-fi
+# All per-user state (env, token, TLS, NMH, profile, autostart, menu
+# entry) is one code path shared with the .deb's First-time setup —
+# deploy/desktop/user-init.sh.
+. "$REPO/deploy/env-paths.sh"
+ENV_FILE="$(sr_env_file "$REPO")"
+"$REPO/deploy/desktop/user-init.sh" "--$ROLE"
 
 TLS_ON=0
 grep -q '^STREAM_REMOTE_TLS_CERT=.\+' "$ENV_FILE" \

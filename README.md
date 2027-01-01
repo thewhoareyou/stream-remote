@@ -50,20 +50,20 @@ Copy `app/build/outputs/apk/debug/app-debug.apk` to your phone and open it to in
 **Mac — one terminal command** (no git, no account):
 
 ```sh
-curl -L https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.0/stream-remote-v0.9.0.tar.gz | tar xz && stream-remote-v0.9.0/deploy/install.sh
+curl -L https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.1/stream-remote-v0.9.1.tar.gz | tar xz && stream-remote-v0.9.1/deploy/install.sh
 ```
 
-Or with no terminal at all: [download the source release](https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.0/stream-remote-v0.9.0.tar.gz), double-click it to extract, open the folder and double-click **`Install Stream Remote.command`**. Either way the pairing window opens by itself. First time only: `xcode-select --install` for the Command Line Tools.
+Or with no terminal at all: [download the source release](https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.1/stream-remote-v0.9.1.tar.gz), double-click it to extract, open the folder and double-click **`Install Stream Remote.command`**. Either way the pairing window opens by itself. First time only: `xcode-select --install` for the Command Line Tools.
 
 **Linux — one terminal command:**
 
 ```sh
-curl -L https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.0/stream-remote-v0.9.0.tar.gz | tar xz && stream-remote-v0.9.0/deploy/install.sh --bridge
+curl -L https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.1/stream-remote-v0.9.1.tar.gz | tar xz && stream-remote-v0.9.1/deploy/install.sh --bridge
 ```
 
 (Prereqs once: `sudo apt install python3-venv openssl uuid-runtime`; after install, `deploy/run-firefox.sh` opens the managed window.)
 
-Both install the controller (the program that receives your commands) and keep its data under `~/.config/stream-remote` + `~/.local/share/stream-remote` — the extracted folder can be deleted afterwards.
+Both install the controller (the program that receives your commands) and keep its data under `~/.config/stream-remote` + `~/.local/share/stream-remote`. Installing from an extracted archive relocates the runtime to the per-user data dir first, so the download folder can be deleted afterwards; a git checkout stays in place (it IS the managed location).
 
 **Save the pairing token when it appears.** The installer prints it only once — it is the manual-entry fallback, and also the master credential for scripts.
 
@@ -108,13 +108,13 @@ deploy/run-firefox.sh
 Needs an Apple Silicon Mac on macOS 13+, Xcode Command Line Tools (`xcode-select --install`) and OpenSSL. Download the source release — no git needed — then run the installer from the extracted folder:
 
 ```sh
-curl -LO https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.0/stream-remote-v0.9.0.tar.gz
-tar xzf stream-remote-v0.9.0.tar.gz
-cd stream-remote-v0.9.0
+curl -LO https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.1/stream-remote-v0.9.1.tar.gz
+tar xzf stream-remote-v0.9.1.tar.gz
+cd stream-remote-v0.9.1
 deploy/install.sh
 ```
 
-The installer writes the config, finishes the pairing token and TLS setup, **then** starts the controller (a single LaunchAgent, no manual restart) and builds + installs **Stream Remote.app** into `/Applications` (or `~/Applications` without admin rights) — the pairing window opens by itself. The downloaded folder can be deleted afterwards; the app, config and credentials live outside it. A git checkout under `~/stream-remote` or `~/Code/stream-remote` works identically.
+The installer writes the config, finishes the pairing token and TLS setup, **then** starts the controller (a single LaunchAgent, no manual restart) and builds + installs **Stream Remote.app** into `/Applications` (or `~/Applications` without admin rights) — the pairing window opens by itself. The runtime itself moves to `~/Library/Application Support/Stream Remote` during install, so the download folder can be deleted afterwards. A git checkout under `~/stream-remote` or `~/Code/stream-remote` works identically and stays in place.
 
 To reopen the window later, click the menu-bar item or open `/Applications/Stream Remote.app`. To update, unpack a newer release and re-run `deploy/install.sh` — pairings, certificates and settings survive. To uninstall, run `launchctl bootout "gui/$(id -u)/com.streamremote.controller"` and delete `/Applications/Stream Remote.app`; removing `~/.config/stream-remote` and `~/.local/share/stream-remote` wipes credentials and pairings and is a separate, explicit choice.
 

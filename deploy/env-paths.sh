@@ -32,6 +32,22 @@ sr_env_file() {
     echo "$xdg"   # canonical target when nothing exists yet
 }
 
+# Where the installed RUNTIME lives. A git checkout is already a
+# persistent, managed location — keep the tree in place. An extracted
+# archive (Downloads/, /tmp) is transient: installers relocate the
+# payload here so autostart/NMH/venv paths survive deleting the download.
+sr_runtime_dir() {
+    local repo="$1"
+    if [ -n "${STREAM_REMOTE_RUNTIME:-}" ]; then
+        echo "$STREAM_REMOTE_RUNTIME"; return
+    fi
+    if [ -d "$repo/.git" ]; then echo "$repo"; return; fi
+    case "$(uname -s)" in
+        Darwin) echo "$HOME/Library/Application Support/Stream Remote/app" ;;
+        *)      echo "$(sr_data_dir)/app" ;;
+    esac
+}
+
 # TLS dir: an existing repo-side cert stays where it is (controller.env
 # already points at it); otherwise the XDG data dir.
 sr_tls_dir() {

@@ -60,14 +60,19 @@ def _env_vars():
 
 # One source of truth for local transport: https when the env enables
 # TLS — a TLS listener rejects plain HTTP, which is how 'working
-# controller shows offline' happens.
-_ENV = _env_vars()
-_PORT = _ENV.get("STREAM_REMOTE_PORT", "8787")
-_TLS_CERT = _ENV.get("STREAM_REMOTE_TLS_CERT", "")
-CTRL = (f"https://127.0.0.1:{_PORT}" if _TLS_CERT
-        else f"http://127.0.0.1:{_PORT}")
-_CTX = (ssl.create_default_context(cafile=_TLS_CERT) if _TLS_CERT
-        else None)
+# controller shows offline' happens. `_reload()` recomputes it after
+# First-time setup so the window doesn't need a restart.
+def _reload():
+    global _ENV, CTRL, _CTX
+    _ENV = _env_vars()
+    port = _ENV.get("STREAM_REMOTE_PORT", "8787")
+    cert = _ENV.get("STREAM_REMOTE_TLS_CERT", "")
+    CTRL = (f"https://127.0.0.1:{port}" if cert
+            else f"http://127.0.0.1:{port}")
+    _CTX = ssl.create_default_context(cafile=cert) if cert else None
+
+
+_reload()
 
 
 def call(method, path, body=None, timeout=6):
@@ -224,7 +229,7 @@ class SetupWindow(Gtk.Window):
         self.init_btn.connect("clicked", self._initialize)
         self.init_btn.set_tooltip_text(
             "Create config, TLS cert, pairing token and the managed "
-            "Firefox profile — runs deploy/linux/install.sh once")
+            "Firefox profile — per-user init, safe on a .deb install")
         box.pack_start(self.init_btn, False, False, 0)
 
         self.start_btn = Gtk.Button(label="Start controller")
@@ -248,19 +253,25 @@ class SetupWindow(Gtk.Window):
             self.status_msg.set_text(
                 f"Config already exists ({env}) — nothing to initialize.")
             return
-        script = os.path.join(REPO, "deploy", "linux", "install.sh")
+        script = os.path.join(REPO, "deploy", "desktop", "user-init.sh")
         if not os.path.exists(script):
-            self.status_msg.set_text("No installer at " + script)
+            self.status_msg.set_text("No user-init script at " + script)
             return
         self.status_msg.set_text(
             "Initializing — creating config, cert and profile…")
         def run():
-            p = subprocess.run(["bash", script, "--bridge"],
+            p = subprocess.run(["bash", script],
                                capture_output=True, text=True)
             tail = "\n".join((p.stdout + p.stderr).splitlines()[-6:])
-            GLib.idle_add(self.status_msg.set_text,
-                          tail or "done — start the controller next")
-            GLib.idle_add(self._refresh_status)
+            def done():
+                # env/cert may have just been created — re-resolve the
+                # controller URL + TLS context instead of showing a
+                # stale offline/http route.
+                _reload()
+                self.status_msg.set_text(
+                    tail or "done — start the controller next")
+                self._refresh_status()
+            GLib.idle_add(done)
         import threading
         threading.Thread(target=run, daemon=True).start()
 

@@ -5,6 +5,20 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 . "$REPO/deploy/env-paths.sh"
 set -a; . "$(sr_env_file "$REPO")"; set +a
+
+# One controller per user: a healthy one already on the port stays put,
+# a foreign listener is refused rather than shadowed by a retry loop.
+BASE="$(sr_ctrl_base "$REPO")"
+CACERT="$(sr_ctrl_cacert "$REPO")"
+PROBE="$(curl -s -m 3 ${CACERT:+--cacert "$CACERT"} "$BASE/v1/state" \
+    2>/dev/null || true)"
+case "$PROBE" in
+    *'"status"'*) echo "controller already running"; exit 0 ;;
+    "") ;;
+    *) echo "port answers but is not stream-remote — refusing" >&2
+       exit 1 ;;
+esac
+
 cd "$REPO/controller"
 TLS_ARGS=()
 if [ -n "${STREAM_REMOTE_TLS_CERT:-}" ] && [ -n "${STREAM_REMOTE_TLS_KEY:-}" ]; then

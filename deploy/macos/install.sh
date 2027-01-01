@@ -37,6 +37,26 @@ echo "python3 $(python3 --version | awk '{print $2}') · openssl" \
     "$(openssl version | awk '{print $2}') · swiftc ok"
 
 . "$REPO/deploy/env-paths.sh"
+
+# An extracted archive is transient — relocate the runtime to the
+# persistent per-user dir BEFORE anything references the source path
+# (the LaunchAgent, app links and venv must outlive the download).
+RUNTIME="$(sr_runtime_dir "$REPO")"
+if [ "$RUNTIME" != "$REPO" ]; then
+    echo "== runtime =="
+    mkdir -p "$RUNTIME"
+    for d in controller agent deploy; do
+        if command -v rsync >/dev/null; then
+            rsync -a --delete "$REPO/$d/" "$RUNTIME/$d/"
+        else
+            rm -rf "$RUNTIME/$d" && cp -R "$REPO/$d" "$RUNTIME/$d"
+        fi
+    done
+    cp "$REPO/README.md" "$REPO/LICENSE" "$RUNTIME/" 2>/dev/null || true
+    echo "runtime installed -> $RUNTIME (source folder can be removed)"
+    REPO="$RUNTIME"
+fi
+
 ENV_FILE="$(sr_env_file "$REPO")"
 DATA_DIR="$(sr_data_dir)"
 PORT=""

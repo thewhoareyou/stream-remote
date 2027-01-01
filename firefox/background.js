@@ -2,7 +2,7 @@
 "use strict";
 
 const NATIVE_APP = "net.stream_remote.bridge";
-const MAX_BACKOFF = 30000;
+const MAX_BACKOFF = 120000;
 
 let port = null;
 let installationId = null;
@@ -43,7 +43,10 @@ function connect() {
 }
 
 function scheduleReconnect() {
-  setTimeout(connect, backoff);
+  // Each retry respawns the native helper — a dead controller would
+  // otherwise churn a Python process every 30s forever. Jitter keeps
+  // several managed profiles from reconnecting in lockstep.
+  setTimeout(connect, backoff * (0.75 + Math.random() * 0.5));
   backoff = Math.min(backoff * 2, MAX_BACKOFF);
 }
 

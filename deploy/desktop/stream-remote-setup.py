@@ -21,6 +21,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import urllib.error
 import urllib.request
 
@@ -206,6 +207,7 @@ class SetupWindow(Gtk.Window):
         self.invite = None
         self._qr_tmp = None
         self._poll_src = None
+        self._pending_rows = []
 
         self.nb = Gtk.Notebook()
         self.add(self.nb)
@@ -213,7 +215,12 @@ class SetupWindow(Gtk.Window):
         self._build_pair_tab()
         self._build_devices_tab()
         self.connect("destroy", self._quit)
-        GLib.timeout_add_seconds(3, self._refresh_status)
+        # Polls run HTTP calls on worker threads — a synchronous urlopen
+        # on the GTK main loop stalls the whole window while the
+        # controller is down, and three always-on timers burned idle
+        # CPU. Pending sweeps drop to ~16s unless an invite is open.
+        self._pp_tick = 0
+        GLib.timeout_add_seconds(15, self._refresh_status)
         GLib.timeout_add_seconds(2, self._poll_pending)
 
     # ---------- Status ----------
@@ -320,22 +327,31 @@ class SetupWindow(Gtk.Window):
         self.status_msg.set_text("Firefox launching — sign in to your "
                                  "streaming service in that window.")
 
+    def _bg_call(self, method, path, then):
+        """HTTP off the GTK main loop; `then(res, code)` runs via
+        idle_add so widget updates stay on the UI thread."""
+        def run():
+            res, code = call(method, path, timeout=4)
+            GLib.idle_add(then, res, code)
+        threading.Thread(target=run, daemon=True).start()
+
     def _refresh_status(self):
-        res, code = call("GET", "/v1/state")
-        if res is None:
-            self.status_lbl.set_text(
-                f"Controller: offline ({code})\n"
-                "Start it with deploy/run-controller.sh")
-            return True
-        caps = res.get("capabilities", {})
-        lines = [
-            f"Controller: {res.get('status', '?')}",
-            f"Firefox bridge: "
-            f"{'connected' if caps.get('browser_connected') else 'not connected'}",
-            f"Task tier armed: {'yes' if caps.get('task_armed') else 'no'}",
-            f"Media controls: {'yes' if caps.get('media_ops') else 'no'}",
-        ]
-        self.status_lbl.set_text("\n".join(lines))
+        def upd(res, code):
+            if res is None:
+                self.status_lbl.set_text(
+                    f"Controller: offline ({code})\n"
+                    "Start it with deploy/run-controller.sh")
+                return
+            caps = res.get("capabilities", {})
+            lines = [
+                f"Controller: {res.get('status', '?')}",
+                f"Firefox bridge: "
+                f"{'connected' if caps.get('browser_connected') else 'not connected'}",
+                f"Task tier armed: {'yes' if caps.get('task_armed') else 'no'}",
+                f"Media controls: {'yes' if caps.get('media_ops') else 'no'}",
+            ]
+            self.status_lbl.set_text("\n".join(lines))
+        self._bg_call("GET", "/v1/state", upd)
         return True
 
     # ---------- Pair ----------
@@ -391,7 +407,14 @@ class SetupWindow(Gtk.Window):
             "it stops working after the window or on approval.")
 
     def _poll_pending(self):
-        res, _ = call("GET", "/v1/pair/pending")
+        # 2s while a pairing is live; ~16s idle sweep so pending rows
+        # minted by pair-phone.sh still surface without constant HTTP.
+        self._pp_tick += 1
+        if self.invite or self._pending_rows or self._pp_tick % 8 == 0:
+            self._bg_call("GET", "/v1/pair/pending", self._apply_pending)
+        return True
+
+    def _apply_pending(self, res, _code):
         pend = (res or {}).get("pending", [])
         if getattr(self, "_pending_rows", None):
             for w in self._pending_rows:
@@ -414,7 +437,6 @@ class SetupWindow(Gtk.Window):
             self.pair_box.pack_start(row, False, False, 0)
             row.show_all()
             self._pending_rows.append(row)
-        return True
 
     def _approve(self, invite, device):
         res, _ = call("POST", "/v1/pair/approve",
@@ -432,13 +454,16 @@ class SetupWindow(Gtk.Window):
                                spacing=8)
         self.dev_box.set_border_width(12)
         self.nb.append_page(self.dev_box, Gtk.Label(label="Devices"))
-        GLib.timeout_add_seconds(5, self._refresh_devices)
+        GLib.timeout_add_seconds(30, self._refresh_devices)
         GLib.idle_add(self._refresh_devices)
 
     def _refresh_devices(self):
+        self._bg_call("GET", "/v1/devices", self._apply_devices)
+        return True
+
+    def _apply_devices(self, res, code):
         for child in list(self.dev_box.get_children()):
             self.dev_box.remove(child)
-        res, code = call("GET", "/v1/devices")
         devs = (res or {}).get("devices", [])
         if not devs:
             self.dev_box.pack_start(Gtk.Label(
@@ -457,7 +482,6 @@ class SetupWindow(Gtk.Window):
             row.pack_start(btn, False, False, 0)
             self.dev_box.pack_start(row, False, False, 0)
         self.dev_box.show_all()
-        return True
 
     def _revoke(self, device_id, label):
         call("POST", "/v1/devices/revoke", {"device_id": device_id})

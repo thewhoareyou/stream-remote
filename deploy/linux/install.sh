@@ -139,20 +139,23 @@ cat <<'NEXT'
 NEXT
 
 if [ "$ROLE" = bridge ]; then
-    # Warm the managed profile now when a desktop session exists —
-    # the extension loads on first launch and the bridge stays up.
-    # (moonlight-headless rigs expose :99 even with no $DISPLAY)
-    if [ -n "${DISPLAY:-}" ] || [ -S /tmp/.X11-unix/X99 ]; then
+    # Auto-launch only on the headless :99 rig — there the managed
+    # Firefox IS the product. On a real desktop a resident second
+    # browser (plus helper respawns while the controller is down)
+    # burns idle CPU; start it on demand from the setup window's
+    # 'Open Firefox (managed)' button or deploy/run-firefox.sh.
+    if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ] \
+       && [ -S /tmp/.X11-unix/X99 ]; then
         echo "== managed firefox =="
         nohup "$REPO/deploy/run-firefox.sh" \
             >/tmp/stream-remote-firefox.log 2>&1 &
-        echo "launched the managed Firefox (log: /tmp/stream-remote-firefox.log)"
-        echo "   — sign into your services in that window; the bridge"
-        echo "     connects as soon as the controller is running"
+        echo "launched the managed Firefox on :99"
+        echo "   (log: /tmp/stream-remote-firefox.log)"
     else
         echo "== managed firefox =="
-        echo "no display — run deploy/run-firefox.sh once inside the"
-        echo "desktop session to finish the bridge"
+        echo "not launched — start it when you need the bridge:"
+        echo "  setup window 'Open Firefox (managed)' button, or"
+        echo "  deploy/run-firefox.sh inside the desktop session"
     fi
     cat <<'NEXT'
 Bridge host also needs:

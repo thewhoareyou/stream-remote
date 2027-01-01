@@ -36,6 +36,7 @@ JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@21}"
 export JAVA_HOME
 ANDROID_HOME="${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}"
 [ -d "$ANDROID_HOME" ] || die "ANDROID_HOME missing — set it (brew install android-commandlinetools)"
+export ANDROID_HOME
 BT="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort | tail -1)"
 [ -x "$BT/apksigner" ] && [ -x "$BT/zipalign" ] && [ -x "$BT/aapt" ] ||
     die "build-tools incomplete under $ANDROID_HOME — need apksigner/zipalign/aapt"

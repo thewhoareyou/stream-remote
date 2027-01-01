@@ -63,16 +63,37 @@ grep -q '^STREAM_REMOTE_SETUP=' "$ENV_FILE" \
 
 # firewalld (Fedora/RHEL default) silently drops inbound :8787 — the
 # phone can never reach a LAN-HTTPS controller until the port is open.
+# Offer to open it when we have a terminal + sudo; the GTK button path
+# has no tty, so it only prints the note (never sudo silently).
 if grep -q '^STREAM_REMOTE_TLS_CERT=.\+' "$ENV_FILE" \
    && command -v firewall-cmd >/dev/null \
    && systemctl is-active -q firewalld 2>/dev/null; then
-    echo ""
-    echo "NOTE: firewalld is running — open the controller port for LAN"
-    echo "      pairing or the phone cannot reach this machine:"
-    echo "  sudo firewall-cmd --permanent --add-port=8787/tcp"
-    echo "  sudo firewall-cmd --reload"
-    echo "      (or use tailscale serve instead — no firewall change)"
-    echo ""
+    SR_PORT="$(grep '^STREAM_REMOTE_PORT=' "$ENV_FILE" | cut -d= -f2)"
+    SR_PORT="${SR_PORT:-8787}"
+    OPENED=0
+    if [ -t 0 ] && command -v sudo >/dev/null; then
+        echo ""
+        echo "firewalld is active — the phone can't reach :$SR_PORT"
+        echo "until the port is opened."
+        read -r -p "open it now? (sudo firewall-cmd) [y/N]: " fw
+        case "$fw" in
+            y|Y|yes)
+                sudo firewall-cmd --permanent \
+                    --add-port="$SR_PORT/tcp" \
+                    && sudo firewall-cmd --reload \
+                    && { echo "port $SR_PORT/tcp opened"; OPENED=1; }
+                ;;
+        esac
+    fi
+    if [ "$OPENED" != 1 ]; then
+        echo ""
+        echo "NOTE: firewalld is running — open the controller port for LAN"
+        echo "      pairing or the phone cannot reach this machine:"
+        echo "  sudo firewall-cmd --permanent --add-port=$SR_PORT/tcp"
+        echo "  sudo firewall-cmd --reload"
+        echo "      (or use tailscale serve instead — no firewall change)"
+        echo ""
+    fi
 fi
 
 if [ "$MODE" = bridge ]; then

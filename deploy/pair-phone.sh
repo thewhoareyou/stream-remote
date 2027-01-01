@@ -39,6 +39,16 @@ _json() { # _json <curl-args...> — 2xx or die with the body
 }
 _field() { python3 -c 'import json,sys;print(json.load(sys.stdin).get(sys.argv[1],""))' "$1"; }
 
+# No --endpoint given: a Tailscale Serve route for this controller
+# wins (works at home and away); otherwise fall back to LAN HTTPS.
+if [ -z "$ENDPOINT" ]; then
+    ENDPOINT="$(STREAM_REMOTE_ENV="$(sr_env_file "$REPO")" python3 \
+        "$REPO/deploy/tailscale_serve.py" --status --json 2>/dev/null \
+        | python3 -c 'import json,sys
+try: print(json.load(sys.stdin).get("url") or "")
+except Exception: print("")' || true)"
+fi
+
 # A ts.net endpoint is fronted by Tailscale's OWN cert — the phone must
 # use normal CA verification there, not the controller's self-signed
 # fingerprint (pinning it would guarantee a mismatch).

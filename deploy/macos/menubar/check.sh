@@ -22,7 +22,7 @@ extract() {   # pull one top-level `func` (incl. its leading doc lines)
         END {if (!found) exit 1}' "$SRC"
 }
 
-# ---------- route checks (13) ----------
+# ---------- route checks (16) ----------
 {
     echo 'import Foundation'
     echo 'let CTRL_PORT = "8787"'   # controllerRoute reads the const
@@ -57,6 +57,13 @@ verify("standard HTTPS and full hostname", route(), expected)
 verify("custom HTTPS port", route(port: "8999"), expected + ":8999")
 verify("trailing slash on loopback proxy",
        route(proxy: "http://localhost:8787/"), expected)
+verify("TLS controller behind Serve (https+insecure)",
+       route(port: "9443", proxy: "https+insecure://127.0.0.1:8787"),
+       expected + ":9443")
+verify("TLS upstream with localhost and slash",
+       route(proxy: "https+insecure://localhost:8787/"), expected)
+verify("TLS upstream on another port is not ours",
+       route(proxy: "https+insecure://127.0.0.1:3000"), nil)
 verify("unrelated web service also present",
        route(second: "http://127.0.0.1:3000"), expected)
 verify("two matching routes require a decision",

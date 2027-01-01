@@ -96,6 +96,10 @@ if grep -q '^STREAM_REMOTE_TLS_CERT=.\+' "$ENV_FILE" \
     fi
 fi
 
+echo "== Tailscale (optional: use the remote away from home) =="
+STREAM_REMOTE_ENV="$ENV_FILE" python3 "$REPO/deploy/tailscale_serve.py" \
+    --offer || true
+
 if [ "$MODE" = bridge ]; then
     echo "== native messaging manifest =="
     mkdir -p "$NMH"

@@ -123,12 +123,13 @@ if [ "$TLS_ON" = 1 ]; then
        https://<this machine's LAN IP>:8787
      the app shows the cert fingerprint at pairing; verify with
        deploy/tls.sh --show
-   - Via tailscale instead: tailscale serve --bg --https=<PORT> \
-       https+insecure://127.0.0.1:8787
+   - Via Tailscale instead (works away from home): click 'Set up
+     Tailscale access' in the Stream Remote Setup window
 NEXT
 else
     cat <<'NEXT'
-   - Via tailscale: tailscale serve --bg --https=<PORT> http://127.0.0.1:8787
+   - Via Tailscale: click 'Set up Tailscale access' in the Stream
+     Remote Setup window
    - Direct LAN HTTPS instead: run deploy/tls.sh --install-env \
        deploy/controller.env then restart the controller
 NEXT

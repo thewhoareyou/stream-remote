@@ -28,7 +28,7 @@ Each phone pairs by scanning a short-lived QR code, and you approve it on the co
 
 ## Get started
 
-You need an **Android 12+ phone** and a **Mac or Linux PC** on the same Wi-Fi. (To use the remote away from home, set up [Tailscale](#use-it-away-from-home-with-tailscale) after the basics work.)
+You need an **Android 12+ phone** and a **Mac or Linux PC**. They can be on the same Wi-Fi, or anywhere if both run [Tailscale](https://tailscale.com/): the installer offers to set that up when Tailscale is connected.
 
 ### 1. Install the Android app
 
@@ -39,10 +39,10 @@ Download **Stream-Remote.apk** from the [latest release](https://github.com/thew
 **Mac** (Apple Silicon, macOS 13+). Paste into Terminal:
 
 ```sh
-curl -L https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.3/stream-remote-v0.9.3.tar.gz | tar xz && stream-remote-v0.9.3/deploy/install.sh
+curl -L https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.4/stream-remote-v0.9.4.tar.gz | tar xz && stream-remote-v0.9.4/deploy/install.sh
 ```
 
-Prefer not to use Terminal? [Download the release](https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.3/stream-remote-v0.9.3.tar.gz), double-click it to extract, then double-click **`Install Stream Remote.command`** in the folder. The first time, macOS may ask you to install the Command Line Tools (`xcode-select --install`). When the install finishes, the controller is running and the **Stream Remote** window is open.
+Prefer not to use Terminal? [Download the release](https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.4/stream-remote-v0.9.4.tar.gz), double-click it to extract, then double-click **`Install Stream Remote.command`** in the folder. The first time, macOS may ask you to install the Command Line Tools (`xcode-select --install`). When the install finishes, the controller is running and the **Stream Remote** window is open.
 
 **Linux.** Install the prerequisites once:
 
@@ -56,7 +56,7 @@ sudo dnf install python3 openssl util-linux python3-gobject
 Then, from the desktop you want to control:
 
 ```sh
-curl -L https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.3/stream-remote-v0.9.3.tar.gz | tar xz && stream-remote-v0.9.3/deploy/install.sh --bridge
+curl -L https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.4/stream-remote-v0.9.4.tar.gz | tar xz && stream-remote-v0.9.4/deploy/install.sh --bridge
 ```
 
 On Fedora, answer **y** when the installer offers to open the firewall port. When it finishes, the **Stream Remote Setup** window opens (it also stays in your app menu). Click **Start controller**, then **Open Firefox (managed)**. That opens the Firefox window the remote controls. Sign in to your streaming services there.
@@ -149,14 +149,16 @@ Your settings and credentials stay in `~/.config/stream-remote` and `~/.local/sh
 
 ### Use it away from home with Tailscale
 
-A default install serves HTTPS on your home network, and the pairing window puts that home address in the QR code. To use the remote over mobile data, put the controller behind [Tailscale Serve](https://tailscale.com/kb/1312/serve) instead. Both the phone and the computer need Tailscale.
+If Tailscale is installed and signed in on the computer, the installer asks whether paired phones should be able to reach it from anywhere. You can also click **Set up Tailscale access** in the pairing window later. Either way Stream Remote adds a [Tailscale Serve](https://tailscale.com/kb/1312/serve) route on a port nothing else uses. Your other Serve routes are left alone, and it never turns on Funnel, so the controller stays private to your tailnet.
 
-1. In `~/.config/stream-remote/controller.env`, set `STREAM_REMOTE_BIND=127.0.0.1` and leave the certificate settings empty: `STREAM_REMOTE_TLS_CERT=` and `STREAM_REMOTE_TLS_KEY=`. Empty values tell future installs to leave it that way.
-2. Restart the controller. On a Mac, run `launchctl kickstart -k "gui/$(id -u)/com.streamremote.controller"`. On Linux, run `pkill -f 'stream-remote.*uvicorn app:app'`, then click **Start controller** in the Setup window.
-3. Run `tailscale serve --bg --https=8443 http://127.0.0.1:8787`.
-4. Pair again. The pairing window finds the Tailscale address by itself, and phones paired this way work from anywhere on your tailnet.
+Once the route exists, **Pair phone** puts the Tailscale address in the QR code. The phone then works at home and away, as long as Tailscale is running on both devices. To pair a phone over your home Wi-Fi instead, tick **Use home Wi-Fi address instead of Tailscale** first.
 
-The pairing window rejects Funnel routes, so it won't put the controller on the public internet. To also require a Tailscale login on every request, set `STREAM_REMOTE_REQUIRE_TS_LOGIN=1`. Phones paired over your home network need to pair again after this switch.
+If setup stops with a message, it's usually one of these one-time fixes:
+
+- **HTTPS isn't enabled for your tailnet.** Turn on HTTPS Certificates in the Tailscale admin console (DNS page), then try again.
+- **Linux says permission denied.** Run `sudo tailscale set --operator=$USER` once, then try again.
+
+To require a Tailscale login on every request as well, set `STREAM_REMOTE_REQUIRE_TS_LOGIN=1`. To remove the route, run `tailscale serve status` to find its port, then `tailscale serve --https=<port> off`.
 
 <details>
 <summary><strong>Moonlight and virtual desktops</strong></summary>

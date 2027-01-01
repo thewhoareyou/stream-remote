@@ -58,8 +58,8 @@ Endpoint is this host's HTTPS URL — pick your transport:
   LAN:       run deploy/tls.sh — self-signed cert, serves
              https://<lan-ip>:8787; the app pins the cert at pairing
              (no tailscale needed — same-Wi-Fi installs)
-  tailscale: tailscale serve --bg --https=<PORT> http://127.0.0.1:8787
-             then https://<machine>.<tailnet>.ts.net:<PORT>
+  tailscale: python3 deploy/tailscale_serve.py --enable (or the
+             pairing window's 'Set up Tailscale access' button)
   or any HTTPS reverse proxy — the app needs an https:// base URL
   that reaches the controller port (8787).
 

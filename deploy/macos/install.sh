@@ -149,6 +149,10 @@ done
     exit 1; }
 echo "controller healthy on :$PORT"
 
+echo "== Tailscale (optional: use the remote away from home) =="
+STREAM_REMOTE_ENV="$ENV_FILE" /usr/bin/python3 \
+    "$REPO/deploy/tailscale_serve.py" --offer || true
+
 echo "== pairing window =="
 "$REPO/deploy/macos/menubar/build-menubar.sh"
 mkdir -p "$(dirname "$APP_DST")"
@@ -177,14 +181,13 @@ if [ "$TLS_ON" = 1 ]; then
     cat <<'NEXT'
   - Direct LAN: https://<this Mac's LAN IP> — the window picks the
     LAN address and embeds the cert pin automatically. Same Wi-Fi only.
-  - Tailscale instead: tailscale serve --bg --https=<PORT> \
-      https+insecure://127.0.0.1:8787  (works over cellular too)
+  - Tailscale instead (works over cellular too): click 'Set up
+    Tailscale access' in the Stream Remote window
 NEXT
 else
     cat <<'NEXT'
-  - Tailscale (works over cellular): tailscale serve --bg \
-      --https=8999 http://127.0.0.1:8787 — the window finds the route
-      itself once it's up.
+  - Tailscale (works over cellular): click 'Set up Tailscale access'
+    in the Stream Remote window
   - Direct LAN HTTPS instead: deploy/tls.sh --install-env \
       "$HOME/.config/stream-remote/controller.env" and restart:
       launchctl kickstart -k gui/$(id -u)/com.streamremote.controller

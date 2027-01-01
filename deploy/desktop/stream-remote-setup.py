@@ -30,6 +30,8 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+sys.path.insert(0, os.path.join(REPO, "deploy"))
+import tailscale_serve  # noqa: E402  shared with the Mac app + installers
 
 
 def _env_file():
@@ -64,13 +66,14 @@ def _env_vars():
 # controller shows offline' happens. `_reload()` recomputes it after
 # First-time setup so the window doesn't need a restart.
 def _reload():
-    global _ENV, CTRL, _CTX
+    global _ENV, CTRL, _CTX, _PORT, _TLS_CERT
     _ENV = _env_vars()
-    port = _ENV.get("STREAM_REMOTE_PORT", "8787")
-    cert = _ENV.get("STREAM_REMOTE_TLS_CERT", "")
-    CTRL = (f"https://127.0.0.1:{port}" if cert
-            else f"http://127.0.0.1:{port}")
-    _CTX = ssl.create_default_context(cafile=cert) if cert else None
+    _PORT = _ENV.get("STREAM_REMOTE_PORT", "8787")
+    _TLS_CERT = _ENV.get("STREAM_REMOTE_TLS_CERT", "")
+    CTRL = (f"https://127.0.0.1:{_PORT}" if _TLS_CERT
+            else f"http://127.0.0.1:{_PORT}")
+    _CTX = (ssl.create_default_context(cafile=_TLS_CERT) if _TLS_CERT
+            else None)
 
 
 _reload()
@@ -128,61 +131,40 @@ def tls_identity():
 
 
 def tailscale_route():
-    """The HTTPS URL a phone reaches through `tailscale serve` — the
-    root proxy must point at THIS controller's port. Funnel routes and
-    unrelated services never match; ambiguity returns None."""
-    exe = next((p for p in ("/usr/bin/tailscale", "/usr/local/bin/tailscale",
-                            "/snap/bin/tailscale")
-                if os.path.exists(p)), None)
-    if not exe:
-        return None
-    try:
-        out = subprocess.run([exe, "serve", "status", "--json"],
-                             capture_output=True, text=True, timeout=10)
-        if out.returncode != 0:
-            return None
-        cfg = json.loads(out.stdout)
-    except Exception:
-        return None
-    ours = {f"http://127.0.0.1:{_PORT}", f"http://127.0.0.1:{_PORT}/",
-            f"http://localhost:{_PORT}", f"http://localhost:{_PORT}/"}
-    funnel = cfg.get("AllowFunnel") or {}
-    found = set()
-    for key, site in (cfg.get("Web") or {}).items():
-        try:
-            host, _, port = key.rpartition(":")
-            if not host.endswith(".ts.net") or not port.isdigit():
-                continue
-            if (cfg.get("TCP") or {}).get(port, {}).get("HTTPS") is not True \
-                    or funnel.get(key):
-                continue
-            proxy = ((site.get("Handlers") or {}).get("/") or {}).get("Proxy")
-            if proxy in ours:
-                found.add("https://" + host if port == "443"
-                          else "https://" + key)
-        except AttributeError:
-            continue
-    return found.pop() if len(found) == 1 else None
+    """The phone-facing Tailscale Serve URL for THIS controller, or None
+    (see deploy/tailscale_serve.py for the matching rules)."""
+    state, url, _ = tailscale_serve.status(_PORT)
+    return url if state == "route" else None
 
 
-def phone_endpoint():
-    """(url, pin, note) the phone should reach — TLS LAN gets the cert
-    pin, Tailscale gets normal CA verification, neither gets an error."""
-    if _TLS_CERT:
-        fp = tls_identity()
-        if not fp:
-            return None, None, (f"TLS is configured but {_TLS_CERT} is "
-                                "missing or unreadable — run deploy/tls.sh")
-        return (f"https://{lan_ip()}:{_PORT}", fp,
-                "direct over LAN — phone needs the same Wi-Fi")
-    url = tailscale_route()
-    if url:
-        return url, "", ("via Tailscale Serve — keep the VPN on for "
-                         "both devices")
+def lan_endpoint():
+    """(url, pin, note) for direct home-network HTTPS, or an error."""
+    if not _TLS_CERT:
+        return None, None, None
+    fp = tls_identity()
+    if not fp:
+        return None, None, (f"TLS is configured but {_TLS_CERT} is "
+                            "missing or unreadable — run deploy/tls.sh")
+    return (f"https://{lan_ip()}:{_PORT}", fp,
+            "over your home Wi-Fi — the phone must be on the same network")
+
+
+def phone_endpoint(prefer_lan=False):
+    """(url, pin, note) the phone should reach. A Tailscale route wins
+    when one exists — it works at home AND away, with a real
+    certificate (no pin). Home-network HTTPS, pinned to the controller's
+    own certificate, is the fallback or the user's explicit choice."""
+    ts_url = tailscale_route()
+    lan = lan_endpoint()
+    if ts_url and not (prefer_lan and lan[0]):
+        return ts_url, "", ("over Tailscale — works anywhere while "
+                            "Tailscale is on, on the phone and here")
+    if lan[0] or lan[2]:
+        return lan
     return None, None, (
-        "No phone-reachable route — either connect Tailscale and run "
-        f"'tailscale serve --bg --https=8999 http://127.0.0.1:{_PORT}', "
-        "or run deploy/tls.sh for same-Wi-Fi pairing, then try again.")
+        "No address the phone can reach yet. Click 'Set up Tailscale "
+        "access', or run deploy/tls.sh for same-Wi-Fi pairing, then "
+        "try again.")
 
 
 def qr_image(uri, px=220):
@@ -275,6 +257,7 @@ class SetupWindow(Gtk.Window):
                 # controller URL + TLS context instead of showing a
                 # stale offline/http route.
                 _reload()
+                self._refresh_route()
                 self.status_msg.set_text(
                     tail or "done — start the controller next")
                 self._refresh_status()
@@ -363,19 +346,73 @@ class SetupWindow(Gtk.Window):
         start = Gtk.Button(label="Pair phone")
         start.connect("clicked", self._make_invite)
         self.pair_box.pack_start(start, False, False, 0)
+
+        # Route controls: shown only when they apply (see _refresh_route)
+        self.ts_btn = Gtk.Button(label="Set up Tailscale access")
+        self.ts_btn.set_tooltip_text(
+            "Adds a Tailscale Serve route so paired phones can reach this "
+            "computer from anywhere on your tailnet, including mobile "
+            "data. Tailnet only — never public. Other Serve routes are "
+            "left alone.")
+        self.ts_btn.connect("clicked", self._enable_tailscale)
+        self.pair_box.pack_start(self.ts_btn, False, False, 0)
+        self.lan_chk = Gtk.CheckButton(
+            label="Use home Wi-Fi address instead of Tailscale")
+        self.pair_box.pack_start(self.lan_chk, False, False, 0)
+        self.route_lbl = Gtk.Label(xalign=0)
+        self.route_lbl.set_line_wrap(True)
+        self.pair_box.pack_start(self.route_lbl, False, False, 0)
+
         self.pair_info = Gtk.Label(
             xalign=0, use_markup=True,
             label="Creates a single-use code (~2 min). "
                   "The phone scans or pastes it, then you approve here.")
         self.pair_info.set_line_wrap(True)
         self.pair_box.pack_start(self.pair_info, False, False, 0)
+        self.qr_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
+                              spacing=6)
+        self.pair_box.pack_start(self.qr_box, False, False, 0)
         self.nb.append_page(self.pair_box, Gtk.Label(label="Pair"))
+        self.ts_btn.set_no_show_all(True)
+        self.lan_chk.set_no_show_all(True)
+        self._refresh_route()
+
+    def _refresh_route(self):
+        """Tailscale status off the UI thread; show the setup button
+        only when Tailscale is connected but has no route for us, and
+        the Wi-Fi/Tailscale choice only when both routes exist."""
+        def run():
+            state, url, msg = tailscale_serve.status(_PORT)
+            GLib.idle_add(self._apply_route, state, url, msg)
+        threading.Thread(target=run, daemon=True).start()
+
+    def _apply_route(self, state, url, msg):
+        self.ts_btn.set_visible(state == "none")
+        self.lan_chk.set_visible(state == "route" and bool(_TLS_CERT))
+        self.route_lbl.set_text(
+            msg if state != "unavailable" or not _TLS_CERT else
+            "Pairing uses your home Wi-Fi. " + msg +
+            " (Optional: Tailscale lets the phone work away from home.)")
+
+    def _enable_tailscale(self, _b):
+        self.ts_btn.set_sensitive(False)
+        self.route_lbl.set_text("Setting up Tailscale access…")
+        def run():
+            ok, url, msg = tailscale_serve.enable(_PORT, bool(_TLS_CERT))
+            def done():
+                self.ts_btn.set_sensitive(True)
+                self.route_lbl.set_text(msg)
+                if ok:
+                    self._refresh_route()
+            GLib.idle_add(done)
+        threading.Thread(target=run, daemon=True).start()
 
     def _make_invite(self, _btn):
         if self.invite:      # cancel any earlier open invite first
             call("POST", "/v1/pair/cancel", {"invite": self.invite})
             self.invite = None
-        endpoint, fp, note = phone_endpoint()
+        endpoint, fp, note = phone_endpoint(
+            prefer_lan=self.lan_chk.get_visible() and self.lan_chk.get_active())
         if not endpoint:
             self.pair_info.set_text(note)
             return
@@ -390,18 +427,17 @@ class SetupWindow(Gtk.Window):
         self.invite = res["invite"]
         uri = res["uri"]
         self._route_note = note
-        for child in list(self.pair_box.get_children())[2:]:
-            self.pair_box.remove(child)
+        for child in list(self.qr_box.get_children()):
+            self.qr_box.remove(child)
         qr = qr_image(uri)
         if qr:
             img, self._qr_tmp = qr
-            self.pair_box.pack_start(img, False, False, 0)
-            img.show()
+            self.qr_box.pack_start(img, False, False, 0)
         uri_lbl = Gtk.Label(label=uri, xalign=0)
         uri_lbl.set_selectable(True)
         uri_lbl.set_line_wrap(True)
-        self.pair_box.pack_start(uri_lbl, False, False, 0)
-        self.pair_box.show_all()
+        self.qr_box.pack_start(uri_lbl, False, False, 0)
+        self.qr_box.show_all()
         self.pair_info.set_text(
             f"{note} — point the phone's 'Pair with code' at this; "
             "it stops working after the window or on approval.")

@@ -159,10 +159,11 @@ func controllerRoute(_ data: Data) -> String? {
           let web = config["Web"] as? [String: Map],
           let tcp = config["TCP"] as? [String: Map] else { return nil }
     let funnel = config["AllowFunnel"] as? [String: Bool] ?? [:]
-    let ours = Set(["http://127.0.0.1:\(CTRL_PORT)",
-                    "http://127.0.0.1:\(CTRL_PORT)/",
-                    "http://localhost:\(CTRL_PORT)",
-                    "http://localhost:\(CTRL_PORT)/"])
+    // plain-HTTP controller, or its own self-signed HTTPS behind Serve
+    let ours = Set(["http", "https+insecure"].flatMap { scheme in
+        ["127.0.0.1", "localhost"].flatMap { host in
+            ["\(scheme)://\(host):\(CTRL_PORT)",
+             "\(scheme)://\(host):\(CTRL_PORT)/"] } })
     var found = Set<String>()
     for (key, site) in web {
         guard key.range(of: #"^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\.ts\.net:[0-9]{1,5}$"#,
@@ -201,22 +202,57 @@ func findRoute() -> String? {
 }
 
 /// The URL the PHONE can reach + the pin it should demand there.
+/// - Tailscale Serve (preferred when present): works at home and away;
+///   a DIFFERENT cert fronts the controller, so normal CA verification,
+///   no pin.
 /// - Direct LAN HTTPS: the controller's own TLS cert is the identity —
-///   fingerprint embedded so the phone pins it before redeeming.
-/// - Tailscale Serve: a DIFFERENT cert (and maybe port) fronts the
-///   controller — the phone must use normal CA verification, so no pin.
-/// - Neither configured: pairing can't produce a working code — say so.
-func phoneEndpoint() async -> (url: String, pin: String)? {
-    if !TLS_CERT.isEmpty {
-        guard FileManager.default.fileExists(atPath: TLS_CERT),
+///   fingerprint embedded so the phone pins it before redeeming. Used
+///   when there's no Serve route, or when the user picks home Wi-Fi.
+/// - Neither: pairing can't produce a working code — say so.
+func phoneEndpoint(preferLAN: Bool = false) async -> (url: String, pin: String)? {
+    func lan() -> (url: String, pin: String)? {
+        guard !TLS_CERT.isEmpty,
+              FileManager.default.fileExists(atPath: TLS_CERT),
               let fp = pemFingerprint(TLS_CERT) else { return nil }
         return ("https://\(lanIP()):\(CTRL_PORT)",
                 fp.replacingOccurrences(of: ":", with: ""))
     }
-    guard let url = await Task.detached(priority: .userInitiated,
-                                        operation: { findRoute() }).value
+    if preferLAN, let l = lan() { return l }
+    if let url = await Task.detached(priority: .userInitiated,
+                                     operation: { findRoute() }).value {
+        return (url, "")
+    }
+    return lan()
+}
+
+// ---------- Tailscale setup (shared helper: deploy/tailscale_serve.py) ----------
+/// Where the installer put the runtime (baked into Info.plist at build).
+let RUNTIME = Bundle.main.object(forInfoDictionaryKey: "StreamRemoteRuntime")
+    as? String ?? ""
+
+/// Runs the shared helper and returns its JSON reply. `--status` never
+/// changes anything; `--enable` only ADDS a tailnet-only route on an
+/// unused port and is only called from the button.
+func tailscaleHelper(_ action: String) -> [String: Any]? {
+    let script = RUNTIME + "/deploy/tailscale_serve.py"
+    guard !RUNTIME.isEmpty, FileManager.default.fileExists(atPath: script)
     else { return nil }
-    return (url, "")
+    let p = Process()
+    let pipe = Pipe()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    p.arguments = [script, action, "--json"]
+    var env = ProcessInfo.processInfo.environment
+    if let envFile { env["STREAM_REMOTE_ENV"] = envFile }
+    p.environment = env
+    p.standardOutput = pipe
+    p.standardError = FileHandle.nullDevice
+    do { try p.run() } catch { return nil }
+    DispatchQueue.global().asyncAfter(deadline: .now() + 45) {
+        if p.isRunning { p.terminate() }
+    }
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
 }
 
 // ---------- model ----------
@@ -224,6 +260,9 @@ func phoneEndpoint() async -> (url: String, pin: String)? {
 final class Model: ObservableObject {
     @Published var statusLine = "checking…"
     @Published var routeLine = ""
+    @Published var tsState = ""      // route | none | unavailable | ""
+    @Published var tsMessage = ""
+    @Published var preferLAN = false
     @Published var pending: [[String: Any]] = []
     @Published var devices: [[String: Any]] = []
     @Published var inviteURI = ""
@@ -254,21 +293,38 @@ final class Model: ObservableObject {
         }
     }
 
+    func refreshTailscale() async {
+        let r = await Task.detached(priority: .utility,
+                                    operation: { tailscaleHelper("--status") }).value
+        tsState = r?["state"] as? String ?? ""
+        tsMessage = r?["message"] as? String ?? ""
+    }
+
+    func enableTailscale() async -> String {
+        let r = await Task.detached(priority: .userInitiated,
+                                    operation: { tailscaleHelper("--enable") }).value
+        await refreshTailscale()
+        return r?["message"] as? String
+            ?? "Couldn't run the Tailscale setup — reinstall Stream Remote."
+    }
+
     func startPairing() async -> String? {
         await cancelInvite()
-        guard let ep = await phoneEndpoint() else {
+        guard let ep = await phoneEndpoint(
+            preferLAN: preferLAN && tsState == "route") else {
             return !TLS_CERT.isEmpty
                 ? "TLS configured but the certificate at \(TLS_CERT) " +
                   "is missing or invalid — run deploy/tls.sh to repair, " +
                   "then try again."
-                : "No phone-reachable route — connect Tailscale and run " +
-                  "'tailscale serve --bg --https=443 http://127.0.0.1:" +
-                  "\(CTRL_PORT)', or run deploy/tls.sh for direct-LAN " +
-                  "pairing. Then try again."
+                : "No address the phone can reach yet. Click “Set up " +
+                  "Tailscale access”, or run deploy/tls.sh for " +
+                  "same-Wi-Fi pairing. Then try again."
         }
         routeLine = ep.pin.isEmpty
-            ? "via Tailscale Serve (\(ep.url)) — VPN stays on for both"
-            : "direct over LAN (\(ep.url)) — same Wi-Fi required"
+            ? "over Tailscale (\(ep.url)) — works anywhere while " +
+              "Tailscale is on, on the phone and this Mac"
+            : "over your home Wi-Fi (\(ep.url)) — the phone must be " +
+              "on the same network"
         let res = await call("POST", "/v1/pair/invite", [
             "endpoint": ep.url, "fingerprint": ep.pin,
             "label": Host.current().localizedName ?? "Mac"])
@@ -313,6 +369,7 @@ struct PairingView: View {
     @State private var busy = false
     @State private var note = ""
     @State private var now = Date()
+    @State private var tick = 0
     private let timer = Timer.publish(every: 1, on: .main, in: .common)
         .autoconnect()
 
@@ -327,6 +384,22 @@ struct PairingView: View {
                 if !model.routeLine.isEmpty {
                     Text(model.routeLine).font(.caption)
                         .foregroundStyle(.secondary)
+                }
+                if model.tsState == "none" {
+                    Button(busy ? "Working…" : "Set up Tailscale access") {
+                        busy = true
+                        Task {
+                            note = await model.enableTailscale()
+                            busy = false
+                        }
+                    }.disabled(busy)
+                    .help("Adds a Tailscale Serve route so paired phones " +
+                          "can reach this Mac from anywhere on your " +
+                          "tailnet, including mobile data. Tailnet only, " +
+                          "never public. Other Serve routes are left alone.")
+                } else if model.tsState == "route", !TLS_CERT.isEmpty {
+                    Toggle("Use home Wi-Fi address instead of Tailscale",
+                           isOn: $model.preferLAN).font(.caption)
                 }
 
                 if !model.inviteURI.isEmpty, model.secondsLeft() > 0 {
@@ -433,12 +506,18 @@ struct PairingView: View {
             }.padding(24).frame(width: 460)
         }
         .onReceive(timer) { _ in
+            // the 1s tick only redraws the countdown; controller calls
+            // run every tick while a pairing is open, else every 15s
             now = Date()
-            if !busy { Task { await model.refresh() } }
+            tick += 1
+            if !busy, !model.inviteID.isEmpty || tick % 15 == 0 {
+                Task { await model.refresh() }
+            }
         }
         .task {
             NSApp.activate(ignoringOtherApps: true)
             await model.refresh()
+            await model.refreshTailscale()
         }
         .onReceive(NotificationCenter.default.publisher(
             for: NSApplication.willTerminateNotification)) { _ in

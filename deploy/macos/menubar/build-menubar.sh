@@ -9,7 +9,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 DIST="$HERE/dist"
 APP="$DIST/Stream Remote.app"
-VERSION="${1:-0.9.3}"
+VERSION="${1:-0.9.4}"
 
 command -v swiftc >/dev/null || {
     echo "missing swiftc — install Xcode Command Line Tools:" >&2
@@ -27,6 +27,10 @@ swiftc -O -parse-as-library \
     -framework SwiftUI -framework AppKit -framework CoreImage \
     -o "$APP/Contents/MacOS/StreamRemote" "$HERE/main.swift"
 
+# The window runs deploy/tailscale_serve.py from the installed runtime
+# (this tree). XML-escape the path: it may contain '&' or '<'.
+RUNTIME_XML="$(cd "$HERE/../../.." && pwd | sed -e 's/&/\&amp;/g' \
+    -e 's/</\&lt;/g' -e 's/>/\&gt;/g')"
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
@@ -39,6 +43,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>CFBundleVersion</key><string>$VERSION</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>StreamRemoteRuntime</key><string>$RUNTIME_XML</string>
 </dict></plist>
 EOF
 

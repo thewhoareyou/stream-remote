@@ -1,23 +1,25 @@
-// Stream Remote — menu-bar companion (macOS 13+).
-// Same job as the GTK setup app on Linux: controller status, "Pair
-// phone" (invite + QR), approval prompts, paired-device revoke — all
-// over the controller's loopback-only endpoints, no token stored here.
+// Stream Remote — Mac pairing + status window.
+// The pairing UI is a normal SwiftUI window; a menu-bar item reopens it.
+// All calls go to the LOCAL controller's loopback endpoints: the invite
+// mint and the approve click must originate here, never on the phone.
+// HTTPS installs are pinned to the controller's own certificate.
 import SwiftUI
 import AppKit
 import CoreImage.CIFilterBuiltins
 import CryptoKit
 import Security
 
-// One source of truth for local transport — same resolution as
-// deploy/env-paths.sh: https when the env file configures TLS (a TLS
-// listener rejects plain HTTP and the controller reads as offline).
+// ---------- environment (shared with deploy/env-paths.sh resolution) ----------
 let envFile: String? = {
-    let xdg = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".config/stream-remote/controller.env").path
-    for c in [xdg,
-              FileManager.default.homeDirectoryForCurrentUser
-                  .appendingPathComponent(
-                      "stream-remote/deploy/macos/controller.env").path] {
+    let home = FileManager.default.homeDirectoryForCurrentUser
+    for c in [home.appendingPathComponent(
+                  ".config/stream-remote/controller.env").path,
+              home.appendingPathComponent(
+                  "stream-remote/deploy/macos/controller.env").path,
+              home.appendingPathComponent(
+                  "Code/stream-remote/deploy/macos/controller.env").path,
+              home.appendingPathComponent(
+                  "stream-remote/deploy/controller.env").path] {
         if FileManager.default.fileExists(atPath: c) { return c }
     }
     return nil
@@ -37,9 +39,8 @@ let envVars: [String: String] = {
 }()
 
 let TLS_CERT = envVars["STREAM_REMOTE_TLS_CERT"] ?? ""
-let CTRL = (TLS_CERT.isEmpty
-            ? "http" : "https") + "://127.0.0.1:" +
-           (envVars["STREAM_REMOTE_PORT"] ?? "8787")
+let CTRL_PORT = envVars["STREAM_REMOTE_PORT"] ?? "8787"
+let CTRL = (TLS_CERT.isEmpty ? "http" : "https") + "://127.0.0.1:" + CTRL_PORT
 
 /// sha256 of the LEAF cert in a PEM file — the exact bytes a TLS
 /// handshake presents, hashed the way OpenSSL reports it. Handles
@@ -81,8 +82,7 @@ final class PinnedDelegate: NSObject, URLSessionDelegate {
         let fp = SHA256.hash(data: SecCertificateCopyData(leaf) as Data)
             .map { String(format: "%02X", $0) }.joined(separator: ":")
         if fp.caseInsensitiveCompare(pin) == .orderedSame {
-            completionHandler(.useCredential,
-                              URLCredential(trust: trust))
+            completionHandler(.useCredential, URLCredential(trust: trust))
         } else {
             completionHandler(.cancelAuthenticationChallenge, nil)
         }
@@ -128,7 +128,6 @@ func qrImage(_ string: String, px: CGFloat = 220) -> NSImage? {
 }
 
 func lanIP() -> String {
-    // first non-loopback IPv4 interface address (en0, en1, …)
     var ifs: UnsafeMutablePointer<ifaddrs>?
     guard getifaddrs(&ifs) == 0, let first = ifs else { return "127.0.0.1" }
     defer { freeifaddrs(ifs) }
@@ -150,158 +149,311 @@ func lanIP() -> String {
     return "127.0.0.1"
 }
 
+// ---------- phone-facing route ----------
+/// Parse `tailscale serve status --json` for THE route that proxies /
+/// to this controller. Ambiguity, Funnel, non-HTTPS listeners and
+/// proxies to other services all resolve to nil — never guess.
+func controllerRoute(_ data: Data) -> String? {
+    typealias Map = [String: Any]
+    guard let config = try? JSONSerialization.jsonObject(with: data) as? Map,
+          let web = config["Web"] as? [String: Map],
+          let tcp = config["TCP"] as? [String: Map] else { return nil }
+    let funnel = config["AllowFunnel"] as? [String: Bool] ?? [:]
+    let ours = Set(["http://127.0.0.1:\(CTRL_PORT)",
+                    "http://127.0.0.1:\(CTRL_PORT)/",
+                    "http://localhost:\(CTRL_PORT)",
+                    "http://localhost:\(CTRL_PORT)/"])
+    var found = Set<String>()
+    for (key, site) in web {
+        guard key.range(of: #"^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\.ts\.net:[0-9]{1,5}$"#,
+                        options: .regularExpression) != nil,
+              let url = URL(string: "https://" + key), let host = url.host,
+              let port = url.port, (1...65535).contains(port),
+              tcp[String(port)]?["HTTPS"] as? Bool == true,
+              funnel[key] != true,
+              let handlers = site["Handlers"] as? [String: Map],
+              let proxy = handlers["/"]?["Proxy"] as? String,
+              ours.contains(proxy) else { continue }
+        found.insert("https://" + (port == 443 ? host : key))
+    }
+    return found.count == 1 ? found.first : nil
+}
+
+func findRoute() -> String? {
+    let executable = ["/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale",
+                      "/Applications/Tailscale.app/Contents/MacOS/Tailscale"].first {
+        FileManager.default.isExecutableFile(atPath: $0)
+    }
+    guard let executable else { return nil }
+    let p = Process()
+    let pipe = Pipe()
+    p.executableURL = URL(fileURLWithPath: executable)
+    p.arguments = ["serve", "status", "--json"]
+    p.standardOutput = pipe
+    p.standardError = FileHandle.nullDevice
+    do { try p.run() } catch { return nil }
+    DispatchQueue.global().asyncAfter(deadline: .now() + 10) {
+        if p.isRunning { p.terminate() }
+    }
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return p.terminationStatus == 0 ? controllerRoute(data) : nil
+}
+
 /// The URL the PHONE can reach + the pin it should demand there.
 /// - Direct LAN HTTPS: the controller's own TLS cert is the identity —
 ///   fingerprint embedded so the phone pins it before redeeming.
 /// - Tailscale Serve: a DIFFERENT cert (and maybe port) fronts the
 ///   controller — the phone must use normal CA verification, so no pin.
 /// - Neither configured: pairing can't produce a working code — say so.
-func phoneEndpoint() -> (url: String, pin: String)? {
+func phoneEndpoint() async -> (url: String, pin: String)? {
     if !TLS_CERT.isEmpty {
         guard FileManager.default.fileExists(atPath: TLS_CERT),
               let fp = pemFingerprint(TLS_CERT) else { return nil }
-        return ("https://\(lanIP()):8787",
+        return ("https://\(lanIP()):\(CTRL_PORT)",
                 fp.replacingOccurrences(of: ":", with: ""))
     }
-    // tailscale serve fronts the loopback HTTP listener — ask it for
-    // the phone-facing https URL it publishes.
-    let p = Process(), o = Pipe()
-    p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-    p.arguments = ["tailscale", "serve", "status"]
-    p.standardOutput = o; p.standardError = FileHandle.nullDevice
-    guard (try? p.run()) != nil else { return nil }
-    p.waitUntilExit()
-    let text = String(data: o.fileHandleForReading.readDataToEndOfFile(),
-                      encoding: .utf8) ?? ""
-    for word in text.split(whereSeparator: { $0.isWhitespace }) {
-        let w = String(word).trimmingCharacters(
-            in: CharacterSet(charactersIn: "https://"))
-        if w.hasSuffix(".ts.net") || w.contains(".ts.net:") {
-            return ("https://" + w, "")
-        }
-    }
-    return nil
+    guard let url = await Task.detached(priority: .userInitiated,
+                                        operation: { findRoute() }).value
+    else { return nil }
+    return (url, "")
 }
 
+// ---------- model ----------
 @MainActor
 final class Model: ObservableObject {
     @Published var statusLine = "checking…"
+    @Published var routeLine = ""
     @Published var pending: [[String: Any]] = []
     @Published var devices: [[String: Any]] = []
     @Published var inviteURI = ""
-    @Published var pairing = false
-    var inviteID = ""
+    @Published var inviteID = ""
+    @Published var expiresIn = 0.0
+    var invitedAt = Date.distantPast
 
     func refresh() async {
-        if let s = await call("GET", "/v1/state") {
+        if let s = await call("GET", "/v1/state"),
+           s["status"] as? String == "ok" {
             let caps = s["capabilities"] as? [String: Any] ?? [:]
             // browser_connected describes the Linux Firefox bridge —
-            // a Mac host is 'agent': apps/sites via helper + scripts.
+            // a Mac host is 'agent': apps/sites via scripts (+helper).
             let mode = (caps["media_ops"] as? Bool ?? false)
                 ? ((caps["browser_connected"] as? Bool ?? false)
                    ? "Firefox connected" : "Firefox not connected")
-                : "agent host"
-            statusLine = "controller: \(s["status"] ?? "?") — \(mode)"
+                : "ready — apps and websites"
+            statusLine = "controller ok — \(mode)"
         } else {
-            statusLine = "controller: offline"
+            statusLine = "controller offline — run deploy/install.sh"
         }
         if let p = await call("GET", "/v1/pair/pending") {
-            pending = p["pending"] as? [[String: Any]] ?? []
+            pending = (p["pending"] as? [[String: Any]] ?? [])
+                .filter { ($0["invite_id"] as? String) == inviteID }
         }
         if let d = await call("GET", "/v1/devices") {
             devices = d["devices"] as? [[String: Any]] ?? []
         }
     }
 
-    func startPairing() async {
-        if !inviteID.isEmpty {
-            _ = await call("POST", "/v1/pair/cancel", ["invite": inviteID])
+    func startPairing() async -> String? {
+        await cancelInvite()
+        guard let ep = await phoneEndpoint() else {
+            return !TLS_CERT.isEmpty
+                ? "TLS configured but the certificate at \(TLS_CERT) " +
+                  "is missing or invalid — run deploy/tls.sh to repair, " +
+                  "then try again."
+                : "No phone-reachable route — connect Tailscale and run " +
+                  "'tailscale serve --bg --https=443 http://127.0.0.1:" +
+                  "\(CTRL_PORT)', or run deploy/tls.sh for direct-LAN " +
+                  "pairing. Then try again."
         }
-        guard let ep = phoneEndpoint() else {
-            // never emit a code with a missing/empty pin — the phone
-            // would pin nothing at all
-            if !TLS_CERT.isEmpty {
-                statusLine = "TLS configured but cert unreadable " +
-                    "or invalid: \(TLS_CERT) — run deploy/tls.sh"
-            } else {
-                statusLine = "No phone-reachable endpoint — run " +
-                    "deploy/tls.sh or 'tailscale serve' first"
-            }
-            return
-        }
+        routeLine = ep.pin.isEmpty
+            ? "via Tailscale Serve (\(ep.url)) — VPN stays on for both"
+            : "direct over LAN (\(ep.url)) — same Wi-Fi required"
         let res = await call("POST", "/v1/pair/invite", [
             "endpoint": ep.url, "fingerprint": ep.pin,
             "label": Host.current().localizedName ?? "Mac"])
-        if let uri = res?["uri"] as? String, let i = res?["invite"] as? String {
-            inviteURI = uri
-            inviteID = i
-            pairing = true
-        } else {
-            statusLine = "Couldn't create an invite — controller offline?"
+        guard let uri = res?["uri"] as? String,
+              let i = res?["invite"] as? String else {
+            return "Could not create an invite — controller offline?"
         }
+        inviteURI = uri
+        inviteID = i
+        invitedAt = Date()
+        // server is authoritative on lifetime
+        expiresIn = (res?["expires_in"] as? NSNumber)?.doubleValue ?? 120
+        return nil
     }
 
-    func approve(_ inv: String, _ dev: String) async {
-        _ = await call("POST", "/v1/pair/approve",
-                       ["invite": inv, "label": dev])
-        await refresh()
+    func cancelInvite() async {
+        guard !inviteID.isEmpty else { return }
+        _ = await call("POST", "/v1/pair/cancel", ["invite": inviteID])
+        inviteURI = ""; inviteID = ""; pending = []
     }
 
-    func revoke(_ id: String) async {
-        _ = await call("POST", "/v1/devices/revoke", ["device_id": id])
-        await refresh()
+    /// Best-effort cancel on quit — give it a short window to land.
+    func cancelInviteSync() {
+        guard !inviteID.isEmpty else { return }
+        let i = inviteID
+        let sem = DispatchSemaphore(value: 0)
+        Task {
+            _ = await call("POST", "/v1/pair/cancel", ["invite": i])
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 3)
+    }
+
+    func secondsLeft() -> Int {
+        max(0, Int(expiresIn - Date().timeIntervalSince(invitedAt)))
     }
 }
 
-struct PairView: View {
-    @ObservedObject var model: Model
+// ---------- pairing window ----------
+struct PairingView: View {
+    @StateObject private var model = Model()
+    @State private var busy = false
+    @State private var note = ""
+    @State private var now = Date()
+    private let timer = Timer.publish(every: 1, on: .main, in: .common)
+        .autoconnect()
+
     var body: some View {
-        VStack(spacing: 14) {
-            Text("Pair phone").font(.headline)
-            if let img = qrImage(model.inviteURI) {
-                Image(nsImage: img)
-                    .interpolation(.none).resizable()
-                    .frame(width: 220, height: 220)
-            }
-            Text(model.inviteURI).font(.caption)
-                .textSelection(.enabled).lineLimit(3)
-                .frame(maxWidth: 260)
-            Text("Single use — expires shortly. Approve on this Mac "
-                 + "when the phone asks.")
-                .font(.caption).foregroundStyle(.secondary)
-            Button("Done") { model.pairing = false }
+        ScrollView {
+            VStack(spacing: 12) {
+                Text("Stream Remote").font(.title2.bold())
+                Text(Host.current().localizedName ?? "This Mac")
+                    .font(.callout).foregroundStyle(.secondary)
+                Text(model.statusLine)
+                    .font(.callout).foregroundStyle(.secondary)
+                if !model.routeLine.isEmpty {
+                    Text(model.routeLine).font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                if !model.inviteURI.isEmpty, model.secondsLeft() > 0 {
+                    if let qr = qrImage(model.inviteURI, px: 768) {
+                        Image(nsImage: qr).interpolation(.none).resizable()
+                            .frame(width: 248, height: 248).padding(14)
+                            .background(.white)
+                    }
+                    Text("Scan with your camera and choose Stream Remote.")
+                    Text("Valid for about \(model.secondsLeft()) seconds")
+                        .foregroundStyle(.secondary)
+                    DisclosureGroup("Show the code for manual entry") {
+                        Text(model.inviteURI).font(.caption.monospaced())
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    ForEach(Array(model.pending.enumerated()),
+                            id: \.offset) { _, item in
+                        let name = item["device"] as? String ?? "phone"
+                        Button("Approve \(name) on this Mac") {
+                            busy = true
+                            Task {
+                                let reply = await call("POST",
+                                    "/v1/pair/approve",
+                                    ["invite": model.inviteID,
+                                     "label": name])
+                                if reply?["status"] as? String == "ok" {
+                                    model.inviteURI = ""
+                                    model.inviteID = ""
+                                    model.pending = []
+                                    note = "Approved. Check the phone " +
+                                        "for Connected, then say " +
+                                        "“Launch Calculator.”"
+                                } else {
+                                    note = "Could not approve — check " +
+                                        "the phone or make a new code."
+                                }
+                                busy = false
+                            }
+                        }.buttonStyle(.borderedProminent).disabled(busy)
+                    }
+                } else if !model.inviteURI.isEmpty {
+                    Text("That code expired — make a new one.")
+                } else if note.isEmpty {
+                    Text("Approve only the phone you are pairing.")
+                }
+                if !note.isEmpty {
+                    Text(note).multilineTextAlignment(.center)
+                }
+                HStack {
+                    Button(busy ? "Working…"
+                           : (model.inviteID.isEmpty
+                              ? "Pair phone…" : "New code")) {
+                        busy = true
+                        Task {
+                            note = ""
+                            model.inviteURI = ""
+                            model.pending = []
+                            if let err = await model.startPairing() {
+                                note = err
+                            }
+                            busy = false
+                        }
+                    }.disabled(busy)
+                    if !model.inviteID.isEmpty {
+                        Button("Cancel") {
+                            Task { await model.cancelInvite() }
+                        }
+                    }
+                }
+
+                if !model.devices.isEmpty {
+                    Divider()
+                    Text("Paired devices").font(.headline)
+                    ForEach(Array(model.devices.enumerated()),
+                            id: \.offset) { _, d in
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(d["label"] as? String ?? "device")
+                                if let last = d["last_used"] as? Double,
+                                   last > 0 {
+                                    Text("last used " + Date(
+                                        timeIntervalSince1970: last)
+                                        .formatted(.relative(
+                                            presentation: .named)))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            if let id = d["device_id"] as? String {
+                                Button("Revoke") {
+                                    Task {
+                                        _ = await call("POST",
+                                            "/v1/devices/revoke",
+                                            ["device_id": id])
+                                        await model.refresh()
+                                    }
+                                }
+                            }
+                        }.font(.callout)
+                    }
+                }
+            }.padding(24).frame(width: 460)
         }
-        .padding(24)
+        .onReceive(timer) { _ in
+            now = Date()
+            if !busy { Task { await model.refresh() } }
+        }
+        .task {
+            NSApp.activate(ignoringOtherApps: true)
+            await model.refresh()
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: NSApplication.willTerminateNotification)) { _ in
+            model.cancelInviteSync()
+        }
     }
 }
 
-struct MenuView: View {
-    @ObservedObject var model: Model
+// ---------- menu-bar extra ----------
+struct MenuBarContent: View {
     @Environment(\.openWindow) private var openWindow
     var body: some View {
-        Text(model.statusLine)
-        Divider()
-        Button("Pair phone…") {
-            Task {
-                await model.startPairing()
-                openWindow(id: "pair")
-            }
-        }
-        ForEach(Array(model.pending.enumerated()), id: \.offset) { _, p in
-            let inv = p["invite_id"] as? String ?? ""
-            let dev = p["device"] as? String ?? "phone"
-            Button("Approve \(dev)?") {
-                Task { await model.approve(inv, dev) }
-            }
-        }
-        if !model.devices.isEmpty {
-            Divider()
-            Text("Paired phones")
-            ForEach(Array(model.devices.enumerated()), id: \.offset) { _, d in
-                Button("Revoke \(d["label"] as? String ?? "device")") {
-                    Task { await model.revoke(d["device_id"] as? String ?? "") }
-                }
-            }
+        Button("Open Stream Remote") {
+            openWindow(id: "main")
+            NSApp.activate(ignoringOtherApps: true)
         }
         Divider()
         Button("Quit") { NSApp.terminate(nil) }
@@ -310,22 +462,13 @@ struct MenuView: View {
 
 @main
 struct StreamRemoteApp: App {
-    @StateObject private var model = Model()
-    private let timer = Timer.publish(every: 3, on: .main,
-                                      in: .common).autoconnect()
-
     var body: some Scene {
+        Window("Stream Remote", id: "main") {
+            PairingView()
+        }.windowResizability(.contentSize)
         MenuBarExtra("Stream Remote",
-                     systemImage: "dot.radiowaves.left.and.right") {
-            MenuView(model: model)
-                .onReceive(timer) { _ in Task { await model.refresh() } }
-                .task { await model.refresh() }
+                     systemImage: "iphone.radiowaves.left.and.right") {
+            MenuBarContent()
         }
-        Window("Pair phone", id: "pair") {
-            PairView(model: model)
-        }
-        .defaultSize(width: 320, height: 400)
-        .windowResizability(.contentSize)
-        .handlesExternalEvents(matching: ["pair"])
     }
 }

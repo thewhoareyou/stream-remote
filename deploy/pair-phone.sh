@@ -75,7 +75,7 @@ EXPIRES="$(printf '%s' "$RESP" | _field expires_in)"
 echo
 echo "== pair the phone =="
 echo "In the app: Pair with code, then scan or paste this URI"
-echo "(valid ${EXPIRES}s, single use):"
+echo "(valid ${EXPIRES%.*}s, single use):"
 echo
 echo "    $URI"
 echo
@@ -91,7 +91,11 @@ cleanup() { curl -sS -m 5 "${CA_ARGS[@]:+${CA_ARGS[@]}}" \
 trap cleanup EXIT
 
 echo "Waiting for the phone to redeem..."
-DEADLINE=$(( $(date +%s) + ${EXPIRES:-120} ))
+# expires_in arrives as a float ("120.0") — bash $(( )) only takes
+# integers, so truncate+validate; server expiry stays authoritative
+EXP_S="${EXPIRES%.*}"
+[[ "$EXP_S" =~ ^[0-9]+$ ]] || EXP_S=120
+DEADLINE=$(( $(date +%s) + EXP_S ))
 while [ "$(date +%s)" -lt "$DEADLINE" ]; do
     P="$(_json "$CTRL/v1/pair/pending")" || { echo "controller lost"; exit 1; }
     ROW="$(printf '%s' "$P" | python3 -c 'import json,sys

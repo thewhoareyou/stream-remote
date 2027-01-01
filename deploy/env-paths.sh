@@ -23,7 +23,10 @@ sr_env_file() {
     local xdg="$(sr_config_dir)/controller.env"
     for c in "$xdg" \
              "$repo/deploy/macos/controller.env" \
-             "$repo/deploy/controller.env"; do
+             "$repo/deploy/controller.env" \
+             "$HOME/stream-remote/deploy/macos/controller.env" \
+             "$HOME/Code/stream-remote/deploy/macos/controller.env" \
+             "$HOME/stream-remote/deploy/controller.env"; do
         if [ -f "$c" ]; then echo "$c"; return; fi
     done
     echo "$xdg"   # canonical target when nothing exists yet

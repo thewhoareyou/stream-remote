@@ -97,9 +97,9 @@ cd stream-remote-v0.9.0
 deploy/install.sh
 ```
 
-The installer writes the config, finishes the pairing token and TLS setup, **then** starts the controller (a single LaunchAgent, no manual restart) and builds + installs **Stream Remote.app** into `~/Applications` — the pairing window opens by itself. The downloaded folder can be deleted afterwards; the app, config and credentials live outside it. A git checkout under `~/stream-remote` or `~/Code/stream-remote` works identically.
+The installer writes the config, finishes the pairing token and TLS setup, **then** starts the controller (a single LaunchAgent, no manual restart) and builds + installs **Stream Remote.app** into `/Applications` (or `~/Applications` without admin rights) — the pairing window opens by itself. The downloaded folder can be deleted afterwards; the app, config and credentials live outside it. A git checkout under `~/stream-remote` or `~/Code/stream-remote` works identically.
 
-To reopen the window later, click the menu-bar item or open `~/Applications/Stream Remote.app`. To update, unpack a newer release and re-run `deploy/install.sh` — pairings, certificates and settings survive. To uninstall, run `launchctl bootout "gui/$(id -u)/com.streamremote.controller"` and delete `~/Applications/Stream Remote.app`; removing `~/.config/stream-remote` and `~/.local/share/stream-remote` wipes credentials and pairings and is a separate, explicit choice.
+To reopen the window later, click the menu-bar item or open `/Applications/Stream Remote.app`. To update, unpack a newer release and re-run `deploy/install.sh` — pairings, certificates and settings survive. To uninstall, run `launchctl bootout "gui/$(id -u)/com.streamremote.controller"` and delete `/Applications/Stream Remote.app`; removing `~/.config/stream-remote` and `~/.local/share/stream-remote` wipes credentials and pairings and is a separate, explicit choice.
 
 The app builds **ad-hoc signed** — no paid Apple Developer account needed. It is a companion UI only: the controller still does the work and must be running. App launching works with no extra permissions; desktop capture/clicks need the optional `deploy/macos/install-helper.sh` (Screen Recording + Accessibility grants). A signed, notarized Mac download is planned for a later release — the local build is never published.
 
@@ -107,7 +107,7 @@ The app builds **ad-hoc signed** — no paid Apple Developer account needed. It 
 
 ### 3. Pair and try a command
 
-On the computer, generate a short-lived pairing code — either open the pairing window (**Stream Remote.app** on Mac from `~/Applications` or the menu-bar item; on Linux `deploy/desktop/stream-remote-setup.py`) and click **Pair phone…**, or use the terminal:
+On the computer, generate a short-lived pairing code — either open the pairing window (**Stream Remote.app** on Mac from `/Applications` or the menu-bar item; on Linux `deploy/desktop/stream-remote-setup.py`) and click **Pair phone…**, or use the terminal:
 
 ```sh
 cd "$HOME/stream-remote"

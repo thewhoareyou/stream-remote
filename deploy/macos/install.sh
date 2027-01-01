@@ -7,7 +7,13 @@
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 AGENTS="$HOME/Library/LaunchAgents"
-APP_DST="$HOME/Applications/Stream Remote.app"
+# /Applications when writable (admin users, the common case — shows up
+# in Launchpad); per-user fallback keeps non-admin installs working.
+if [ -w /Applications ]; then
+    APP_DST="/Applications/Stream Remote.app"
+else
+    APP_DST="$HOME/Applications/Stream Remote.app"
+fi
 
 echo "== preflight =="
 command -v python3 >/dev/null || {
@@ -122,7 +128,7 @@ echo "controller healthy on :$PORT"
 
 echo "== pairing window =="
 "$REPO/deploy/macos/menubar/build-menubar.sh"
-mkdir -p "$HOME/Applications"
+mkdir -p "$(dirname "$APP_DST")"
 # replace wholesale — cp -R over an existing bundle leaves stale
 # resources and breaks `codesign --strict` on the installed copy
 rm -rf "$APP_DST"

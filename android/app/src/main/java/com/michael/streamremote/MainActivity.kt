@@ -76,6 +76,8 @@ class MainActivity : Activity() {
             if (PairingStore.isPaired(this)) showHosts() }
 
         findViewById<Button>(R.id.btn_pair_save).setOnClickListener { savePairing() }
+        findViewById<Button>(R.id.btn_pair_code).setOnClickListener {
+            redeemPairCode() }
         findViewById<Button>(R.id.btn_bluey).setOnClickListener {
             send(PhraseTable.Parsed("watch", title = "bluey")) }
         findViewById<Button>(R.id.btn_pause).setOnClickListener {
@@ -425,6 +427,91 @@ class MainActivity : Activity() {
                 handler.postDelayed({ checkPerms() },
                     if (helperMissing) 5_000 else 15_000)
             }
+        }
+    }
+
+    /** "Pair with code" — the URI the computer displayed carries
+     *  endpoint + cert fingerprint + single-use invite, so the phone
+     *  is already pinned when it redeems (no TOFU step). The host
+     *  must approve on its own screen; the credential this device
+     *  gets back is its own — revoking it leaves other phones alone. */
+    private fun redeemPairCode() {
+        val raw = findViewById<EditText>(R.id.pair_code)
+            .text.toString().trim()
+        val status = findViewById<TextView>(R.id.pair_status)
+        val uri = try { android.net.Uri.parse(raw) } catch (e: Exception) { null }
+        if (uri == null || uri.scheme != "sr" || uri.host != "pair") {
+            status.text = "That doesn't look like a pairing code " +
+                "(starts sr://pair?)"
+            return
+        }
+        val endpoint = uri.getQueryParameter("e") ?: ""
+        val invite = uri.getQueryParameter("i") ?: ""
+        val pin = (uri.getQueryParameter("f") ?: "")
+            .replace(":", "")
+            .chunked(2).joinToString(":") { it.uppercase() }
+        val label = uri.getQueryParameter("l") ?: ""
+        if (!endpoint.startsWith("https://") || invite.isEmpty()) {
+            status.text = "Pairing code is missing its endpoint or invite"
+            return
+        }
+        val ep = endpoint.removeSuffix("/")
+        val device = "${android.os.Build.MANUFACTURER} " +
+            android.os.Build.MODEL
+        status.text = "Asking $ep to pair…"
+        netExec.execute {
+            var attempts = 0
+            while (attempts < 150) {   // ~5min: invite window + slack
+                val resp = RemoteClient.redeem(ep, pin, invite, device)
+                if (resp == null) {
+                    runOnUiThread { status.text = getString(R.string.offline) }
+                    return@execute
+                }
+                val o = try { org.json.JSONObject(resp) } catch (e: Exception) { null }
+                val code = o?.optString("code") ?: ""
+                when {
+                    code == "approved" -> {
+                        val token = o!!.optString("token", "")
+                        if (token.isEmpty()) {
+                            runOnUiThread { status.text =
+                                "Approved but no credential came back" }
+                            return@execute
+                        }
+                        // Approved credential is already pinned by the
+                        // URI's fingerprint — save + verify like the
+                        // manual path.
+                        val certPin = pin.takeIf { it.isNotEmpty() }
+                        PairingStore.save(this@MainActivity, label,
+                            ep, token, certPin)
+                        val p = RemoteClient.probe(ep, token, certPin)
+                        runOnUiThread {
+                            showRemote()
+                            lastResult.text = when (p) {
+                                is RemoteClient.Probe.Connected ->
+                                    "Connected (code): ${label.ifEmpty { ep }}"
+                                else -> "Paired — verify on first command"
+                            }
+                        }
+                        return@execute
+                    }
+                    code == "pending" -> {
+                        if (attempts == 0) runOnUiThread {
+                            status.text = "Approve on the computer to " +
+                                "finish pairing…" }
+                    }
+                    else -> {
+                        val msg = o?.optString("message")
+                            ?: "Pairing rejected"
+                        runOnUiThread { status.text = msg }
+                        return@execute
+                    }
+                }
+                attempts++
+                try { Thread.sleep(2_000) } catch (e: InterruptedException) {
+                    return@execute }
+            }
+            runOnUiThread { status.text =
+                "Timed out waiting for approval — ask for a new code" }
         }
     }
 

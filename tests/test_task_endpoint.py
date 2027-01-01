@@ -151,5 +151,147 @@ class TestTaskCompletionWrite(unittest.TestCase):
         self.assertEqual(json.loads(res.body)["status"], "ok")
 
 
+@unittest.skipIf(app is None, "fastapi not importable here")
+class TestPairing(unittest.TestCase):
+    """Single-use invite -> redeem -> approve -> credential lifecycle:
+    the phone redeems with nothing but the invite, approval happens
+    loopback-only on the host, and the issued credential is a
+    revocable per-device identity — the shared bearer keeps working."""
+
+    class _Client:
+        def __init__(self, host):
+            self.host = host
+
+    def _req(self, body=None, loopback=True, token=""):
+        r = Req(body or {})
+        r.headers = ({"authorization": f"Bearer {token}"}
+                     if token else {})
+        r.client = self._Client("127.0.0.1" if loopback else "10.0.0.5")
+        return r
+
+    def _invite(self):
+        res = asyncio.run(app.pair_invite(self._req(
+            {"endpoint": "https://10.0.0.2:8787",
+             "fingerprint": "AA:BB:CC", "label": "testhost"})))
+        return res["invite"], res["uri"]
+
+    def test_invite_loopback_only(self):
+        res = asyncio.run(app.pair_invite(self._req(loopback=False)))
+        self.assertEqual(res.status_code, 403)
+
+    def test_invite_uri_carries_endpoint_invite_fingerprint(self):
+        invite, uri = self._invite()
+        self.assertTrue(uri.startswith("sr://pair?"))
+        self.assertIn("e=https%3A%2F%2F10.0.0.2%3A8787", uri)
+        self.assertIn(f"i={invite}", uri)
+        self.assertIn("f=AABBCC", uri)          # hex normalized
+        self.assertIn("l=testhost", uri)
+
+    def test_redeem_unknown_invite(self):
+        res = asyncio.run(app.pair_redeem(self._req(
+            {"invite": "nope", "device": "phone"})))
+        self.assertEqual(res.status_code, 410)
+        self.assertEqual(json.loads(res.body)["code"], "unknown_invite")
+
+    def test_full_lifecycle_redeem_approve_credential(self):
+        invite, _ = self._invite()
+        # phone redeems -> pending, and the device label shows up on
+        # the host's pending list
+        res = asyncio.run(app.pair_redeem(self._req(
+            {"invite": invite, "device": "pixel 8"})))
+        self.assertEqual(res["code"], "pending")
+        pend = asyncio.run(app.pair_pending(self._req()))["pending"]
+        # other tests leak pending rows into the shared db — find THIS one
+        self.assertTrue(any(p["invite_id"] == invite and
+                            p["device"] == "pixel 8" for p in pend))
+        # polling again is still pending — no credential leaks early
+        res = asyncio.run(app.pair_redeem(self._req(
+            {"invite": invite, "device": "pixel 8"})))
+        self.assertEqual(res["code"], "pending")
+        # host approves -> next redeem returns the credential once
+        res = asyncio.run(app.pair_approve(self._req(
+            {"invite": invite, "label": "pixel 8"})))
+        self.assertEqual(res["status"], "ok")
+        res = asyncio.run(app.pair_redeem(self._req(
+            {"invite": invite, "device": "pixel 8"})))
+        self.assertEqual(res["code"], "approved")
+        token = res["token"]
+        self.assertTrue(token)
+        # the invite is spent — a replay gets nothing
+        res = asyncio.run(app.pair_redeem(self._req(
+            {"invite": invite, "device": "pixel 8"})))
+        self.assertEqual(res.status_code, 410)
+        self.assertEqual(json.loads(res.body)["code"], "invite_consumed")
+        # ...and the credential itself authenticates as the device
+        ident = asyncio.run(app.auth(self._req(token=token)))
+        self.assertEqual(ident, "pixel 8")
+
+    def test_approve_only_pending(self):
+        invite, _ = self._invite()  # open, not redeemed yet
+        res = asyncio.run(app.pair_approve(self._req(
+            {"invite": invite})))
+        self.assertEqual(res.status_code, 410)
+
+    def test_cancel_kills_open_invite(self):
+        invite, _ = self._invite()
+        asyncio.run(app.pair_cancel(self._req({"invite": invite})))
+        res = asyncio.run(app.pair_redeem(self._req(
+            {"invite": invite, "device": "x"})))
+        self.assertEqual(res.status_code, 410)
+        self.assertEqual(json.loads(res.body)["code"],
+                         "invite_cancelled")
+
+    def test_expired_invite_rejects(self):
+        invite, _ = self._invite()
+        app.ledger._conn.execute(
+            "UPDATE pair_invites SET expires=? WHERE invite_id=?",
+            (time.time() - 1, invite))
+        app.ledger._conn.commit()
+        res = asyncio.run(app.pair_redeem(self._req(
+            {"invite": invite, "device": "x"})))
+        self.assertEqual(res.status_code, 410)
+        self.assertEqual(json.loads(res.body)["code"],
+                         "invite_expired")
+
+    def test_revoke_device_blocks_only_it(self):
+        invite, _ = self._invite()
+        asyncio.run(app.pair_redeem(self._req(
+            {"invite": invite, "device": "phone A"})))
+        asyncio.run(app.pair_approve(self._req(
+            {"invite": invite, "label": "phone A"})))
+        token_a = asyncio.run(app.pair_redeem(self._req(
+            {"invite": invite, "device": "phone A"})))["token"]
+        # second phone pairs independently
+        invite2, _ = self._invite()
+        asyncio.run(app.pair_redeem(self._req(
+            {"invite": invite2, "device": "phone B"})))
+        asyncio.run(app.pair_approve(self._req(
+            {"invite": invite2, "label": "phone B"})))
+        token_b = asyncio.run(app.pair_redeem(self._req(
+            {"invite": invite2, "device": "phone B"})))["token"]
+        # revoke A via its own credential — B and the bearer still auth
+        devs = asyncio.run(app.devices(login="tester"))["devices"]
+        a_id = next(d["device_id"] for d in devs
+                    if d["label"] == "phone A")
+        asyncio.run(app.device_revoke(
+            self._req({"device_id": a_id}), login="tester"))
+        self.assertIsNone(asyncio.run(app.auth(self._req(token=token_a))))
+        self.assertEqual(asyncio.run(app.auth(
+            self._req(token=token_b))), "phone B")
+        # an unknown token is still nobody
+        self.assertIsNone(asyncio.run(app.auth(
+            self._req(token="not-any-token"))))
+
+    def test_approve_and_pending_are_loopback_only(self):
+        invite, _ = self._invite()
+        asyncio.run(app.pair_redeem(self._req(
+            {"invite": invite, "device": "x"})))
+        res = asyncio.run(app.pair_pending(self._req(loopback=False)))
+        self.assertEqual(res.status_code, 403)
+        res = asyncio.run(app.pair_approve(self._req(
+            {"invite": invite}, loopback=False)))
+        self.assertEqual(res.status_code, 403)
+
+
 if __name__ == "__main__":
     unittest.main()

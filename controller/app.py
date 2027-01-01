@@ -15,10 +15,12 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import uuid
 from datetime import datetime, timezone
 
@@ -94,11 +96,31 @@ async def auth(req: Request):
     bearer = req.headers.get("authorization", "")
     token = bearer.removeprefix("Bearer ").strip()
     digest = hashlib.sha256(token.encode()).hexdigest() if token else ""
-    if not digest or digest != TOKEN_HASH:
+    identity = "lan"
+    if digest and digest == TOKEN_HASH:
+        pass  # the original shared token still works
+    elif digest:
+        # ...or a per-device credential issued through invite pairing.
+        # Only a verifier lives on the host; revoking one phone leaves
+        # the others connected.
+        dev = ledger.device_for_token_hash(digest)
+        if not dev:
+            return None
+        identity = dev["label"]
+    else:
         return None
     if REQUIRE_TS_LOGIN and not login:
         return None
-    return login or "lan"
+    return login or identity
+
+
+def _loopback(req: Request) -> bool:
+    """Invite lifecycle + device approval are desktop-side operations —
+    the helper/script runs on this machine. The phone-facing half
+    (/v1/pair/redeem) deliberately isn't gated: it presents the invite
+    itself as proof."""
+    client = req.client.host if req.client else ""
+    return client in ("127.0.0.1", "::1", "localhost")
 
 
 @app.middleware("http")
@@ -130,6 +152,133 @@ async def state(login=Depends(auth)):
             "agent": "macos" if _macos_backend() else "linux",
             "task_armed": time.time() < _armed_until},
         "observed_at": _now().isoformat()}
+
+
+# ---------- phone pairing (shared by both desktop hosts) ----------
+# Flow: desktop creates a single-use invite (loopback only) and shows
+# the URI/QR; the phone POSTs redeem with the invite; the desktop
+# approves; the phone's next redeem poll receives a per-device
+# credential — once. The permanent bearer token never leaves
+# pairing.sh and never rides the URI.
+PAIR_TTL_S = float(os.environ.get("STREAM_REMOTE_PAIR_TTL_S", "120"))
+
+
+@app.post("/v1/pair/invite")
+async def pair_invite(req: Request):
+    """Desktop side: mint a single-use invite for a short window.
+    Loopback only — a remote caller must not mint invitations."""
+    if not _loopback(req):
+        return _err(403, "rejected", "loopback_only",
+                    "Invites are created on the computer.")
+    try:
+        body = await req.json()
+    except Exception:
+        body = {}
+    invite = secrets.token_urlsafe(16)
+    ledger.create_invite(invite, PAIR_TTL_S)
+    # The URI the phone redeems — endpoint + cert identity + invite.
+    # Raw values come from the caller (the desktop helper knows this
+    # host's reachable URL + cert fingerprint; the controller only
+    # sees its bind address).
+    endpoint = str(body.get("endpoint", "")).rstrip("/")
+    fp = re.sub(r"[^0-9A-Fa-f]", "", str(body.get("fingerprint", "")))
+    label = str(body.get("label", ""))[:60] or os.uname().nodename
+    uri = (f"sr://pair?v=1&e={urllib.parse.quote(endpoint, safe='')}"
+           f"&i={invite}&f={fp}&l={urllib.parse.quote(label, safe='')}")
+    return {"status": "ok", "invite": invite, "expires_in": PAIR_TTL_S,
+            "uri": uri}
+
+
+@app.post("/v1/pair/redeem")
+async def pair_redeem(req: Request):
+    """Phone side: present the invitation itself as proof. State
+    machine lives in the ledger — every transition is atomic."""
+    try:
+        body = await req.json()
+    except Exception:
+        return _err(422, "rejected", "bad_json", "Body must be JSON.")
+    invite = str(body.get("invite", ""))
+    device = str(body.get("device", ""))[:80] or "phone"
+    state, credential = ledger.redeem_invite(invite, device)
+    if state == "approved" and credential:
+        return {"status": "ok", "code": "approved", "token": credential,
+                "message": "Pairing approved."}
+    if state == "pending":
+        return {"status": "ok", "code": "pending",
+                "message": "Approve on the computer to finish pairing."}
+    code = {"expired": "invite_expired", "cancelled": "invite_cancelled",
+            "consumed": "invite_consumed"}.get(state, "unknown_invite")
+    return _err(410, "rejected", code,
+                "That pairing invitation is no longer valid — ask for a"
+                " new code on the computer.")
+
+
+@app.get("/v1/pair/pending")
+async def pair_pending(req: Request):
+    if not _loopback(req):
+        return _err(403, "rejected", "loopback_only",
+                    "Approvals happen on the computer.")
+    return {"status": "ok", "pending": ledger.pending_invites()}
+
+
+@app.post("/v1/pair/approve")
+async def pair_approve(req: Request):
+    """Desktop confirms a phone's redeem — mints its credential (only a
+    verifier is stored) and stages it for the phone's next poll."""
+    if not _loopback(req):
+        return _err(403, "rejected", "loopback_only",
+                    "Approvals happen on the computer.")
+    try:
+        body = await req.json()
+    except Exception:
+        return _err(422, "rejected", "bad_json", "Body must be JSON.")
+    invite = str(body.get("invite", ""))
+    label = str(body.get("label", ""))[:80] or "phone"
+    token = secrets.token_urlsafe(32)
+    ok = ledger.approve_invite(
+        invite, uuid.uuid4().hex, label, token,
+        hashlib.sha256(token.encode()).hexdigest())
+    if not ok:
+        return _err(410, "rejected", "not_pending",
+                    "No pending invitation with that id.")
+    return {"status": "ok", "message": f"Approved {label}."}
+
+
+@app.post("/v1/pair/cancel")
+async def pair_cancel(req: Request):
+    if not _loopback(req):
+        return _err(403, "rejected", "loopback_only",
+                    "Cancels happen on the computer.")
+    try:
+        body = await req.json()
+    except Exception:
+        return _err(422, "rejected", "bad_json", "Body must be JSON.")
+    ledger.cancel_invite(str(body.get("invite", "")))
+    return {"status": "ok"}
+
+
+@app.get("/v1/devices")
+async def devices(login=Depends(auth)):
+    if not login:
+        return _err(401, "rejected", "unauthorized", "No valid identity.")
+    return {"status": "ok",
+            "devices": [d for d in ledger.devices_list()
+                        if not d["revoked"]]}
+
+
+@app.post("/v1/devices/revoke")
+async def device_revoke(req: Request, login=Depends(auth)):
+    if not login:
+        return _err(401, "rejected", "unauthorized", "No valid identity.")
+    try:
+        body = await req.json()
+    except Exception:
+        return _err(422, "rejected", "bad_json", "Body must be JSON.")
+    device_id = str(body.get("device_id", ""))
+    if not ledger.revoke_device(device_id):
+        return _err(404, "rejected", "unknown_device",
+                    "No paired device with that id.")
+    return {"status": "ok", "message": "Device revoked."}
 
 
 def _resolve_title(spoken: str):

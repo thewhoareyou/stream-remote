@@ -48,6 +48,29 @@ CREATE TABLE IF NOT EXISTS activity_buckets (
     utterances INTEGER NOT NULL DEFAULT 0,
     playback  INTEGER NOT NULL DEFAULT 0
 );
+-- Phone-pairing invitations. Single-use, short-lived, and every
+-- transition is an atomic UPDATE...WHERE state=? so a raced redeem or
+-- double-approve can't slip through.
+CREATE TABLE IF NOT EXISTS pair_invites (
+    invite_id  TEXT PRIMARY KEY,
+    device     TEXT,
+    state      TEXT NOT NULL,          -- open|pending|approved|consumed|cancelled|expired
+    credential TEXT,                   -- one-shot device token, cleared on consume
+    created    REAL NOT NULL,
+    expires    REAL NOT NULL,
+    updated    REAL NOT NULL
+);
+-- Per-device credentials. Only the token's sha256 VERIFIER is stored —
+-- the raw credential crosses the wire exactly once, inside the redeem
+-- response. Revoking one device leaves the others connected.
+CREATE TABLE IF NOT EXISTS devices (
+    device_id  TEXT PRIMARY KEY,
+    label      TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    revoked    INTEGER NOT NULL DEFAULT 0,
+    created    REAL NOT NULL,
+    last_used  REAL
+);
 """
 
 _BUCKET_S = 900  # 15-minute activity buckets
@@ -245,6 +268,132 @@ class Ledger:
                  1 if attempt else 0, source, now, now,
                  1 if attempt else 0))
             self._conn.commit()
+
+    # ---------- pairing invitations + device credentials ----------
+    # open --redeem--> pending --approve--> approved --redeem--> consumed
+    # open --cancel--> cancelled;  any open/pending row past `expires`
+    # reports expired. Every transition is one UPDATE...WHERE state=?
+    # — a raced second redeem or double-approve loses atomically.
+
+    def create_invite(self, invite_id: str, ttl_s: float) -> None:
+        now = time.time()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO pair_invites (invite_id, state, created,"
+                " expires, updated) VALUES (?, 'open', ?, ?, ?)",
+                (invite_id, now, now + ttl_s, now))
+            self._conn.commit()
+
+    def cancel_invite(self, invite_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE pair_invites SET state='cancelled', updated=?"
+                " WHERE invite_id=? AND state IN ('open','pending')",
+                (time.time(), invite_id))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def redeem_invite(self, invite_id: str, device_label: str):
+        """Phone side of the dance. open->pending (asks for approval);
+        pending->pending (still waiting); approved->consumed and the
+        one-shot credential rides the response. Everything else is an
+        explicit dead end."""
+        now = time.time()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT state, credential, expires FROM pair_invites"
+                " WHERE invite_id=?", (invite_id,)).fetchone()
+            if not row:
+                return ("unknown", None)
+            state, credential, expires = row
+            if state in ("open", "pending") and now > expires:
+                self._conn.execute(
+                    "UPDATE pair_invites SET state='expired', updated=?"
+                    " WHERE invite_id=?", (now, invite_id))
+                self._conn.commit()
+                return ("expired", None)
+            if state == "open":
+                cur = self._conn.execute(
+                    "UPDATE pair_invites SET state='pending', device=?,"
+                    " updated=? WHERE invite_id=? AND state='open'",
+                    (device_label[:80], now, invite_id))
+                self._conn.commit()
+                return ("pending" if cur.rowcount else "expired", None)
+            if state == "pending":
+                return ("pending", None)
+            if state == "approved":
+                cur = self._conn.execute(
+                    "UPDATE pair_invites SET state='consumed',"
+                    " credential=NULL, updated=? WHERE invite_id=?"
+                    " AND state='approved'", (now, invite_id))
+                self._conn.commit()
+                # the credential crosses the wire exactly once
+                return ("approved", credential) if cur.rowcount else \
+                    ("consumed", None)
+            return (state, None)  # consumed/cancelled/expired
+
+    def pending_invites(self) -> list:
+        now = time.time()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT invite_id, device, created, expires FROM"
+                " pair_invites WHERE state='pending' ORDER BY created"
+                ).fetchall()
+            return [{"invite_id": i, "device": d, "created": c,
+                     "expires": e} for i, d, c, e in rows if e > now]
+
+    def approve_invite(self, invite_id: str, device_id: str,
+                       label: str, token: str, token_hash: str) -> bool:
+        """Desktop confirms a pending invite: mint the device credential
+        and stash it on the invite row for the phone's next redeem poll.
+        Only a row still 'pending' can be approved — atomically."""
+        now = time.time()
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE pair_invites SET state='approved', credential=?,"
+                " updated=? WHERE invite_id=? AND state='pending'",
+                (token, now, invite_id))
+            if not cur.rowcount:
+                self._conn.commit()
+                return False
+            self._conn.execute(
+                "INSERT INTO devices (device_id, label, token_hash,"
+                " created) VALUES (?, ?, ?, ?)",
+                (device_id, label[:80] or "phone", token_hash, now))
+            self._conn.commit()
+            return True
+
+    def device_for_token_hash(self, token_hash: str):
+        """Verifier lookup for auth — a revoked device is nobody."""
+        now = time.time()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT device_id, label FROM devices"
+                " WHERE token_hash=? AND revoked=0",
+                (token_hash,)).fetchone()
+            if row:
+                self._conn.execute(
+                    "UPDATE devices SET last_used=? WHERE device_id=?",
+                    (now, row[0]))
+                self._conn.commit()
+                return {"device_id": row[0], "label": row[1]}
+            return None
+
+    def devices_list(self) -> list:
+        with self._lock:
+            return [{"device_id": d, "label": l, "created": c,
+                     "last_used": u, "revoked": bool(r)} for d, l, r, c, u
+                    in self._conn.execute(
+                        "SELECT device_id, label, revoked, created,"
+                        " last_used FROM devices ORDER BY created").fetchall()]
+
+    def revoke_device(self, device_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE devices SET revoked=1 WHERE device_id=?",
+                (device_id,))
+            self._conn.commit()
+            return cur.rowcount > 0
 
     def set_feedback(self, interaction_id: str, verdict: str) -> bool:
         with self._lock:

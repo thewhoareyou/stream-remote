@@ -125,6 +125,40 @@ object RemoteClient {
         }
     }
 
+    /** Redeem a pairing invitation: the URI carried the host's endpoint
+     *  + cert fingerprint + invite id, so this call is already pinned —
+     *  no TOFU step. Returns the controller's raw JSON string so the
+     *  caller can distinguish pending/approved/rejected; null on
+     *  network failure. */
+    fun redeem(endpoint: String, pin: String, invite: String,
+               device: String): String? {
+        return try {
+            val c = (URL("$endpoint/v1/pair/redeem").openConnection()
+                    as HttpURLConnection).apply {
+                if (this is HttpsURLConnection && pin.isNotEmpty()) {
+                    sslSocketFactory = pinnedFactory(pin)
+                    hostnameVerifier = HostnameVerifier { _, _ -> true }
+                }
+                connectTimeout = CONNECT_MS
+                readTimeout = CONNECT_MS
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            c.outputStream.use {
+                it.write(JSONObject().apply {
+                    put("invite", invite)
+                    put("device", device.take(80))
+                }.toString().toByteArray())
+            }
+            val rc = c.responseCode
+            ((if (rc in 200..299) c.inputStream else c.errorStream)
+                ?: c.inputStream).readBytes().toString(Charsets.UTF_8)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     private fun conn(ctx: Context, path: String,
                      host: PairingStore.Host? = null): HttpURLConnection {
         val h = host ?: PairingStore.activeHost(ctx)

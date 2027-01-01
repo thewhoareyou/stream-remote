@@ -32,6 +32,36 @@
             android:textSize="20sp"
             android:paddingBottom="8dp" />
 
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="On the computer run deploy/pair-phone.sh, then paste or scan the pairing code:"
+            android:textSize="13sp" />
+
+        <EditText
+            android:id="@+id/pair_code"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="sr://pair?…"
+            android:inputType="textUri"
+            android:autofillHints=""
+            android:importantForAutofill="no" />
+
+        <Button
+            android:id="@+id/btn_pair_code"
+            android:layout_width="match_parent"
+            android:layout_height="64dp"
+            android:text="Pair with code"
+            android:textSize="20sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingTop="12dp"
+            android:text="— or enter it manually —"
+            android:gravity="center"
+            android:textSize="13sp" />
+
         <EditText
             android:id="@+id/pair_label"
             android:layout_width="match_parent"

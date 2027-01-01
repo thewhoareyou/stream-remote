@@ -59,7 +59,7 @@ cd stream-remote
 
 Install the controller — the small program that receives commands from your phone. Both systems need Python 3.10+ with `venv` and OpenSSL.
 
-**Save the pairing token when it appears.** The installer prints it only once.
+**Save the pairing token when it appears.** The installer prints it only once — it is the manual-entry fallback, and also the master credential for scripts.
 
 <details open>
 <summary><strong>Linux — YouTube and Disney+ in Firefox</strong></summary>
@@ -103,6 +103,18 @@ The controller runs in the background.
 
 ### 3. Pair and try a command
 
+On the computer, generate a short-lived pairing code:
+
+```sh
+cd "$HOME/stream-remote"
+deploy/pair-phone.sh
+```
+
+It prints a pairing URI (and a QR code if `qrencode` is installed). In the app's **Add host**, paste the code and tap **Pair with code** — the URI already carries the computer's address and certificate fingerprint, so there is nothing else to type and no certificate prompt. Back on the computer, confirm the approval prompt. Each phone that pairs this way gets its own revocable credential; the master token is never sent.
+
+<details>
+<summary>Prefer manual entry? (the token from step 2)</summary>
+
 In **Add host**, enter the details from step 2.
 
 | Field | What to enter |
@@ -112,6 +124,10 @@ In **Add host**, enter the details from step 2.
 | Pairing token | The token you saved |
 
 Tap **Save pairing**. If asked, compare the certificate fingerprint with the one in your terminal. Tap **Trust & pair** only if they match.
+
+</details>
+
+To remove a phone later: `curl -X POST https://…/v1/devices/revoke -H "Authorization: Bearer <token>" -H 'content-type: application/json' -d '{"device_id":"…"}'` — revoking one leaves the others connected.
 
 - **Linux** — Tap **Pause**. When the video stops, tap **Listen**, allow microphone access and say **“Resume.”** The video should start playing again.
 - **Mac** — Tap **Listen**, allow microphone access and say **“Launch Calculator.”** Calculator should open on your Mac.

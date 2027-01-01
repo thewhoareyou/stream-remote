@@ -163,10 +163,25 @@ cat <<'NEXT'
 NEXT
 
 if [ "$ROLE" = bridge ]; then
+    # Warm the managed profile now when a desktop session exists —
+    # the extension loads on first launch and the bridge stays up.
+    # (moonlight-headless rigs expose :99 even with no $DISPLAY)
+    if [ -n "${DISPLAY:-}" ] || [ -S /tmp/.X11-unix/X99 ]; then
+        echo "== managed firefox =="
+        nohup "$REPO/deploy/run-firefox.sh" \
+            >/tmp/stream-remote-firefox.log 2>&1 &
+        echo "launched the managed Firefox (log: /tmp/stream-remote-firefox.log)"
+        echo "   — sign into your services in that window; the bridge"
+        echo "     connects as soon as the controller is running"
+    else
+        echo "== managed firefox =="
+        echo "no display — run deploy/run-firefox.sh once inside the"
+        echo "desktop session to finish the bridge"
+    fi
     cat <<'NEXT'
 Bridge host also needs:
-4. Launch the managed Firefox profile once and sign into your service:
-       deploy/run-firefox.sh
+4. (auto-launched when a display was present — otherwise above)
+   Sign into your service in the managed Firefox profile.
 5. Load the extension if not auto-installed (about:debugging ->
    This Firefox -> Load Temporary Add-on -> firefox/manifest.json)
 6. Fill contracts/catalog.json with your series-page URLs.

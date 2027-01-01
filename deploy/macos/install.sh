@@ -52,6 +52,9 @@ if [ "$RUNTIME" != "$REPO" ]; then
             rm -rf "$RUNTIME/$d" && cp -R "$REPO/$d" "$RUNTIME/$d"
         fi
     done
+    # contracts/ holds user edits (catalog) — never overwrite it
+    [ -f "$RUNTIME/contracts/catalog.json" ] || \
+        cp -R "$REPO/contracts" "$RUNTIME/"
     cp "$REPO/README.md" "$REPO/LICENSE" "$RUNTIME/" 2>/dev/null || true
     echo "runtime installed -> $RUNTIME (source folder can be removed)"
     REPO="$RUNTIME"

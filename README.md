@@ -4,12 +4,12 @@
 
 Missed a line? Tap **Listen** on your phone and say **“Go back ten seconds.”** Your Linux PC rewinds the video in Firefox, so you can stay on the couch.
 
-- **Linux** — Control YouTube and Disney+ on a TV connected to your PC or over Moonlight. Try **“Open Bluey.”**
-- **Mac** — Open websites and launch apps. Try **“Launch Calculator.”**
+- **Linux**: control YouTube and Disney+ on a TV connected to your PC, or over Moonlight. Try **“Open Bluey.”**
+- **Mac**: open websites and launch apps. Try **“Launch Calculator.”**
 
-[Free and open source](https://github.com/thewhoareyou/stream-remote/blob/main/LICENSE). These commands work without an API key or a local AI model. Nothing goes through a cloud service of ours — the phone talks straight to your computer.
+[Free and open source](https://github.com/thewhoareyou/stream-remote/blob/main/LICENSE) (MIT). No account, no API key and no cloud service: the phone talks straight to a small program on your computer. A local AI model is optional.
 
-> **Status: beta (v0.9).** Android phone only (no iOS yet). The computer can run macOS or Linux (tested on Linux Mint and Fedora 45). No Windows support. Please [report what breaks](https://github.com/thewhoareyou/stream-remote/issues/new).
+> **Status: beta (v0.9).** Android phone only (no iOS yet). The computer can run macOS (Apple Silicon) or Linux, tested on Linux Mint and Fedora 45. No Windows support. Please [report what breaks](https://github.com/thewhoareyou/stream-remote/issues/new).
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/thewhoareyou/stream-remote/d0e0505cff32d920fd09cbab27fb1e3dc4713b0f/docs/screenshots/listen.png" width="26%" alt="Tap a computer to speak a command">
@@ -18,173 +18,230 @@ Missed a line? Tap **Listen** on your phone and say **“Go back ten seconds.”
 </p>
 <p align="center"><sub>Screens from an earlier preview build. The current app looks much the same.</sub></p>
 
+## How it works
+
+1. You speak or tap on the phone. Android turns speech into text (on the phone, if you turn on **On-device speech**).
+2. The app sends the text over HTTPS to the **controller**, a small Python service on your computer.
+3. The controller matches the phrase and carries it out: on Linux, through a Firefox extension in a dedicated browser window; on a Mac, by opening the app or site.
+
+Each phone pairs by scanning a short-lived QR code, and you approve it on the computer. After that, every phone has its own credential that you can revoke without affecting the others. On your home network, the phone pins the computer's self-signed certificate. If you use Tailscale, it uses normal certificate checks instead.
+
 ## Get started
 
-Pair an **Android 12+ phone** with a **Linux PC or Mac**. The phone needs to reach the computer: the same Wi-Fi works out of the box, and [Tailscale](https://tailscale.com/) works from anywhere, including mobile data.
+You need an **Android 12+ phone** and a **Mac or Linux PC** on the same Wi-Fi. (To use the remote away from home, set up [Tailscale](#use-it-away-from-home-with-tailscale) after the basics work.)
 
 ### 1. Install the Android app
 
-Download **Stream-Remote.apk** from the [latest release](https://github.com/thewhoareyou/stream-remote/releases) and open it on your phone. If Android asks, allow installation for the browser or file manager you downloaded with — sideloading is per-app, not a global switch.
+Download **Stream-Remote.apk** from the [latest release](https://github.com/thewhoareyou/stream-remote/releases) and open it on your phone. If Android asks, allow installs from the browser or file manager you used. Leave the app open on **Add host**.
 
-You should see **Add host**. Leave it open.
+### 2. Install on your computer
 
-<details>
-<summary>Prefer to build it yourself? (Android Studio / Gradle)</summary>
-
-On the computer you want to control, use [Git](https://git-scm.com/downloads) to download the project.
-
-```sh
-cd "$HOME"
-git clone https://github.com/thewhoareyou/stream-remote.git
-cd stream-remote
-```
-
-1. Open the project’s `android` folder in [Android Studio](https://developer.android.com/studio).
-2. Under **Tools → SDK Manager**, install **Android SDK Platform 37**.
-3. [Enable USB debugging and connect your phone](https://developer.android.com/studio/run/device). Select it in Android Studio and click **Run**.
-
-Or from the terminal with JDK 21 and `ANDROID_HOME` set:
-
-```sh
-cd "$HOME/stream-remote/android"
-./gradlew assembleDebug
-```
-
-Copy `app/build/outputs/apk/debug/app-debug.apk` to your phone and open it to install. Debug builds are signed with the Android debug key — they do not upgrade to or from release builds.
-
-</details>
-
-### 2. Start Stream Remote on your computer
-
-**Mac — one terminal command** (no git, no account):
+**Mac** (Apple Silicon, macOS 13+). Paste into Terminal:
 
 ```sh
 curl -L https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.3/stream-remote-v0.9.3.tar.gz | tar xz && stream-remote-v0.9.3/deploy/install.sh
 ```
 
-Or with no terminal at all: [download the source release](https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.3/stream-remote-v0.9.3.tar.gz), double-click it to extract, open the folder and double-click **`Install Stream Remote.command`**. Either way the pairing window opens by itself. First time only: `xcode-select --install` for the Command Line Tools.
+Prefer not to use Terminal? [Download the release](https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.3/stream-remote-v0.9.3.tar.gz), double-click it to extract, then double-click **`Install Stream Remote.command`** in the folder. The first time, macOS may ask you to install the Command Line Tools (`xcode-select --install`). When the install finishes, the controller is running and the **Stream Remote** window is open.
 
-**Linux — one terminal command:**
+**Linux.** Install the prerequisites once:
+
+```sh
+# Debian, Ubuntu, Mint
+sudo apt install python3-venv openssl uuid-runtime python3-gi
+# Fedora
+sudo dnf install python3 openssl util-linux python3-gobject
+```
+
+Then, from the desktop you want to control:
 
 ```sh
 curl -L https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.3/stream-remote-v0.9.3.tar.gz | tar xz && stream-remote-v0.9.3/deploy/install.sh --bridge
 ```
 
-Prereqs, once:
+On Fedora, answer **y** when the installer offers to open the firewall port. When it finishes, the **Stream Remote Setup** window opens (it also stays in your app menu). Click **Start controller**, then **Open Firefox (managed)**. That opens the Firefox window the remote controls. Sign in to your streaming services there.
 
-- Debian, Ubuntu, Mint: `sudo apt install python3-venv openssl uuid-runtime python3-gi`
-- Fedora: `sudo dnf install python3 openssl util-linux python3-gobject`
+On both systems the installer prints a **pairing token** once. Save it in your password manager. You only need it for manual pairing and scripts, but it can't be shown again. You can delete the downloaded folder afterwards: the installer copies what it needs to `~/.local/share/stream-remote` (Linux) or `~/Library/Application Support/Stream Remote` (Mac).
 
-The **Stream Remote Setup** window opens when the install finishes, and it stays in your app menu. Use its **Open Firefox (managed)** button to start the Firefox window the remote controls. On Fedora, say yes when the installer offers to open the firewall port.
+### 3. Pair your phone
 
-Both install the controller (the program that receives your commands) and keep its data under `~/.config/stream-remote` + `~/.local/share/stream-remote`. Installing from an extracted archive relocates the runtime to the per-user data dir first, so the download folder can be deleted afterwards; a git checkout stays in place (it IS the managed location).
+In the **Stream Remote** window (Mac) or **Stream Remote Setup** window (Linux), click **Pair phone**. A QR code appears and stays valid for about two minutes.
 
-**Save the pairing token when it appears.** The installer prints it only once — it is the manual-entry fallback, and also the master credential for scripts.
+On the phone, tap **Pair with code** and scan it. The code already contains the computer's address and certificate fingerprint, so there's nothing to type. Then click **Approve** on the computer.
+
+### 4. Try a command
+
+- **Linux**: play a YouTube video in the managed Firefox window. On the phone, tap **Pause**. Then tap **Listen**, allow the microphone and say **“Resume.”**
+- **Mac**: tap **Listen**, allow the microphone and say **“Launch Calculator.”**
+
+For one-tap access, choose **Pin "Listen" shortcut** on the **Remote** tab. To keep a command as a button, tap **Save last as favorite** after running it. Favorites are stored on the computer, so every paired phone sees them. Long-press a favorite to remove it.
+
+## Commands on Linux
+
+| Say | What happens in Firefox |
+| --- | --- |
+| “Pause”, “Resume” | Pauses or resumes the video. |
+| “Go back ten seconds”, “Skip ahead thirty seconds” | Jumps back 10 seconds or forward 30. |
+| “Volume up”, “Volume down” | Changes the player's volume. |
+| “Next episode” | Presses the player's next-episode button when there is one. |
+| “Search for jazz on YouTube” | Shows results so you can choose a video. |
+| “Play jazz on YouTube” | Tries to play the first result. |
+| “Open Bluey” | Opens the saved Disney+ series page and tries to start or resume the show. |
+| “Skip the intro”, “Skip the ad” | Presses the skip button when the player offers one. |
+
+Disney+ needs your own subscription; sign in inside the managed Firefox window. To add a show, copy the Bluey entry in [the catalog](contracts/catalog.json), change the title, series URL and aliases, then restart the controller.
+
+## Managing Stream Remote
+
+**More phones.** Click **Pair phone** again for each one. To remove a phone, open the **Devices** tab (Linux) or the device list (Mac) and click **Revoke**. The other phones keep working.
+
+**More computers.** Install on each one, then on the phone choose **Hosts → Add another host**. With several computers paired, **Listen** asks which one you mean.
+
+**After a restart.** On a Mac, the controller starts at login. On Linux, the controller starts with your desktop session; open the managed Firefox again from **Stream Remote Setup → Open Firefox (managed)** when you want it. It isn't started automatically, so it doesn't use resources while you don't need it.
+
+**Updating.** Run the install command for the newer release. Your pairings, certificate, token and catalog are kept.
 
 <details>
-<summary>Full per-platform details (or install from a git clone)</summary>
+<summary><strong>Uninstalling</strong></summary>
 
-Both systems need Python 3.10+ with `venv` and OpenSSL.
-
-```sh
-cd "$HOME"
-git clone https://github.com/thewhoareyou/stream-remote.git
-cd stream-remote
-```
-
-<details open>
-<summary><strong>Linux — YouTube and Disney+ in Firefox</strong></summary>
-
-Use Firefox 120 or newer. Run these commands from the desktop you want to control. The `apt` command is for Debian, Ubuntu and Mint. On Fedora use `sudo dnf install python3 openssl util-linux python3-gobject`. On other distributions, install the equivalent packages, including `uuidgen`.
+**Mac:**
 
 ```sh
-cd "$HOME/stream-remote"
-sudo apt install python3-venv openssl uuid-runtime
-deploy/install.sh --bridge
-deploy/tls.sh --show
-deploy/run-controller.sh
+launchctl bootout "gui/$(id -u)/com.streamremote.controller"
+rm ~/Library/LaunchAgents/com.streamremote.controller.plist
+rm -rf "/Applications/Stream Remote.app" "$HOME/Library/Application Support/Stream Remote"
 ```
 
-Leave this terminal open. In a second terminal on the same desktop, launch Firefox.
+**Linux:**
 
 ```sh
-cd "$HOME/stream-remote"
-deploy/run-firefox.sh
+pkill -f 'stream-remote.*uvicorn app:app'
+rm -f ~/.config/autostart/stream-remote.desktop \
+      ~/.local/share/applications/stream-remote-setup.desktop \
+      ~/.mozilla/native-messaging-hosts/net.stream_remote.bridge.json
+rm -rf ~/.local/share/stream-remote/app ~/.mozilla/stream-remote-profile
 ```
 
-**Play a YouTube video in the window that just opened.** The launcher loads the extension in this separate Firefox profile.
+If the Mac app went to `~/Applications` (accounts without admin rights), delete it there instead.
+
+Your settings and credentials stay in `~/.config/stream-remote` and `~/.local/share/stream-remote`, so a reinstall picks up where you left off. Delete those two folders as well to remove every pairing and the certificate.
+
+</details>
+
+## Privacy
+
+- Commands go from the phone straight to your computer. Nothing passes through a server run by this project.
+- Android may use Google's speech service to turn your voice into text. Turn on **Remote → On-device speech** to keep recognition on the phone.
+- The computer keeps command history for seven days by default. You can shorten that or turn it off under **Advanced setup → Settings**.
+- The optional AI features run on your own computer through Ollama.
+- Treat the pairing token like a password.
+
+## Troubleshooting
+
+- **Remote offline.** Check that the controller is running (the Setup window shows its status) and that the phone is on the same network. On Fedora or another system with a firewall, allow TCP port 8787. If you watch through Moonlight, use the address of the computer running Firefox.
+- **Pause does nothing.** Play a video in the *managed* Firefox window, not your usual browser. If you restarted the controller, close that window and open it again. If the extension didn't load, open `about:debugging` → **This Firefox** → **Load Temporary Add-on** and pick `firefox/manifest.json` from the install folder.
+- **Buttons work but speech fails.** Allow microphone access and check that your phone supports US English speech recognition. With **On-device speech** on, also check that offline English is downloaded.
+- **Lost token.** Run `deploy/pairing.sh --rotate` from the install folder, restart the controller, then re-pair each phone.
+- **The Setup window doesn't open on Linux.** Install `python3-gi` (Debian family) or `python3-gobject` (Fedora).
+- **It did the wrong thing.** Tap **That didn't work** on the phone. To [report an issue](https://github.com/thewhoareyou/stream-remote/issues/new), include the phrase, your OS, the app version, and what you expected. Leave out tokens and other private details.
+
+## Advanced setup
+
+### Use it away from home with Tailscale
+
+A default install serves HTTPS on your home network, and the pairing window puts that home address in the QR code. To use the remote over mobile data, put the controller behind [Tailscale Serve](https://tailscale.com/kb/1312/serve) instead. Both the phone and the computer need Tailscale.
+
+1. In `~/.config/stream-remote/controller.env`, set `STREAM_REMOTE_BIND=127.0.0.1` and leave the certificate settings empty: `STREAM_REMOTE_TLS_CERT=` and `STREAM_REMOTE_TLS_KEY=`. Empty values tell future installs to leave it that way.
+2. Restart the controller. On a Mac, run `launchctl kickstart -k "gui/$(id -u)/com.streamremote.controller"`. On Linux, run `pkill -f 'stream-remote.*uvicorn app:app'`, then click **Start controller** in the Setup window.
+3. Run `tailscale serve --bg --https=8443 http://127.0.0.1:8787`.
+4. Pair again. The pairing window finds the Tailscale address by itself, and phones paired this way work from anywhere on your tailnet.
+
+The pairing window rejects Funnel routes, so it won't put the controller on the public internet. To also require a Tailscale login on every request, set `STREAM_REMOTE_REQUIRE_TS_LOGIN=1`. Phones paired over your home network need to pair again after this switch.
+
+<details>
+<summary><strong>Moonlight and virtual desktops</strong></summary>
+
+Sunshine and Moonlight carry the picture and sound. Commands go straight from the phone to the computer running Firefox, so Stream Remote works with or without them.
+
+If Sunshine streams a separate Linux desktop such as display `:99`, run the controller and the managed Firefox inside that session. Set `DISPLAY=:99` and `STREAM_REMOTE_EXPECTED_DISPLAY=:99` in `controller.env` before starting the controller. Firefox needs the same display and its matching Xauthority. On a headless `:99` setup, the installer starts the managed Firefox for you.
 
 </details>
 
 <details>
-<summary><strong>macOS — apps and websites</strong></summary>
+<summary><strong>Optional local AI for on-screen tasks</strong></summary>
 
-Needs an Apple Silicon Mac on macOS 13+, Xcode Command Line Tools (`xcode-select --install`) and OpenSSL. Download the source release — no git needed — then run the installer from the extracted folder:
+For phrases the remote doesn't recognize, like **“Click the first video”**, a local vision model can look at the screen and act on it. Install and start [Ollama](https://ollama.com/), then download the model:
 
 ```sh
-curl -LO https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.3/stream-remote-v0.9.3.tar.gz
-tar xzf stream-remote-v0.9.3.tar.gz
-cd stream-remote-v0.9.3
-deploy/install.sh
+ollama pull ahmadwaqar/holo-3.1:4b
 ```
 
-The installer writes the config, finishes the pairing token and TLS setup, **then** starts the controller (a single LaunchAgent, no manual restart) and builds + installs **Stream Remote.app** into `/Applications` (or `~/Applications` without admin rights) — the pairing window opens by itself. The runtime itself moves to `~/Library/Application Support/Stream Remote` during install, so the download folder can be deleted afterwards. A git checkout under `~/stream-remote` or `~/Code/stream-remote` works identically and stays in place.
+The model can click, type, scroll and press keys. On Linux it's limited to the managed Firefox window. On a Mac it can use the whole desktop once you run `deploy/macos/install-helper.sh` and grant Screen Recording and Accessibility to `streamremote-helper`. It's experimental and can pick the wrong target, so watch the first few attempts.
 
-To reopen the window later, click the menu-bar item or open `/Applications/Stream Remote.app`. To update, unpack a newer release and re-run `deploy/install.sh` — pairings, certificates and settings survive. To uninstall, run `launchctl bootout "gui/$(id -u)/com.streamremote.controller"` and delete `/Applications/Stream Remote.app`; removing `~/.config/stream-remote` and `~/.local/share/stream-remote` wipes credentials and pairings and is a separate, explicit choice.
-
-The app builds **ad-hoc signed** — no paid Apple Developer account needed. It is a companion UI only: the controller still does the work and must be running. App launching works with no extra permissions; desktop capture/clicks need the optional `deploy/macos/install-helper.sh` (Screen Recording + Accessibility grants). A signed, notarized Mac download is planned for a later release — the local build is never published.
+Tasks are only allowed while the **Remote** screen is open on a phone; the permission lapses a few minutes after you leave it.
 
 </details>
-</details>
-
-### 3. Pair and try a command
-
-On the computer, open the pairing window and click **Pair phone**:
-
-- **Mac** — **Stream Remote** in `/Applications`, or its menu-bar icon.
-- **Linux** — **Stream Remote Setup** in your app menu.
-
-Prefer the terminal? Run `deploy/pair-phone.sh` from the install folder. That's `~/.local/share/stream-remote/app` (Linux) or `~/Library/Application Support/Stream Remote/app` (Mac) for a download, or your git clone.
-
-Both show a pairing URI (and a QR code) that lives for about two minutes. In the app's **Add host**, paste or scan the code and tap **Pair with code** — it already carries the computer's address and certificate fingerprint, so there is nothing else to type and no certificate prompt. Back on the computer, confirm the approval prompt. Each phone that pairs this way gets its own revocable credential; the master token is never sent.
 
 <details>
-<summary>Prefer manual entry? (the token from step 2)</summary>
+<summary><strong>Settings</strong></summary>
 
-In **Add host**, enter the details from step 2.
+Edit `~/.config/stream-remote/controller.env`, then restart the controller. (Older source installs use `deploy/controller.env` or `deploy/macos/controller.env`.)
+
+| Setting | Effect |
+| --- | --- |
+| `STREAM_REMOTE_LOG_UTTERANCES=0` | Stops logging phrases and task transcripts. On startup it also clears stored phrases and task text and removes saved review reports. Counts, statuses and older transcript files may remain. |
+| `STREAM_REMOTE_UTTERANCE_RETENTION_S` | How long phrases are kept, in seconds (default 7 days). |
+| `STREAM_REMOTE_INTERACTION_RETENTION_S` | How long interaction records are kept, in seconds (default 7 days). |
+| `STREAM_REMOTE_ROUTE_RECALL=0` | Stops reusing how earlier requests were handled. |
+| `STREAM_REMOTE_REVIEW=0` | Turns off the off-hours review, which suggests improvements without acting on them. |
+| `STREAM_REMOTE_OLLAMA` | Model server address. Default `http://127.0.0.1:11434`. |
+| `STREAM_REMOTE_MODEL` | Vision model. Default `ahmadwaqar/holo-3.1:4b`. |
+| `STREAM_REMOTE_REQUIRE_TS_LOGIN=1` | Requires the Tailscale login header (Tailscale Serve only). |
+
+</details>
+
+<details>
+<summary><strong>Manual pairing with the token</strong></summary>
+
+In the app's **Add host**, fill in:
 
 | Field | What to enter |
 | --- | --- |
 | Host name | Any label, like `Living room` |
-| Server | The HTTPS address printed by `deploy/tls.sh --show`, e.g. `https://192.168.1.25:8787` |
-| Pairing token | The token you saved |
+| Server | The HTTPS address printed by `deploy/tls.sh --show`, such as `https://192.168.1.25:8787` |
+| Pairing token | The token you saved during install |
 
-Tap **Save pairing**. If asked, compare the certificate fingerprint with the one in your terminal. Tap **Trust & pair** only if they match.
+Tap **Save pairing**. If asked, compare the certificate fingerprint with the one `deploy/tls.sh --show` prints, and tap **Trust & pair** only if they match.
 
 </details>
 
-To remove a phone later, open **Stream Remote Setup → Devices** (or the Mac menu-bar icon) and tap **Revoke** — revoking one leaves the others connected. From anywhere: `curl -X POST https://…/v1/devices/revoke -H "Authorization: Bearer <token>" -H 'content-type: application/json' -d '{"device_id":"…"}'`.
+<details>
+<summary><strong>Install from a git clone</strong></summary>
 
-- **Linux** — Tap **Pause**. When the video stops, tap **Listen**, allow microphone access and say **“Resume.”** The video should start playing again.
-- **Mac** — Tap **Listen**, allow microphone access and say **“Launch Calculator.”** Calculator should open on your Mac.
+A clone works the same as the release download, except it stays where you cloned it instead of being copied. You need Python 3.10+ with `venv`, OpenSSL and, on Linux, Firefox 120 or newer.
 
-For one-tap access next time, choose **Pin "Listen" shortcut** on the **Remote** tab. To keep a command handy, tap **Save last as favorite** after running it (or type a phrase like "play jazz") — favorites appear as buttons under **Remote** and are stored on the computer, so every paired phone sees them. Long-press a favorite to remove it.
+```sh
+git clone https://github.com/thewhoareyou/stream-remote.git
+cd stream-remote
+deploy/install.sh            # Mac
+deploy/install.sh --bridge   # Linux
+```
 
-## More commands for Linux
+On Linux you can also start things from a terminal instead of the Setup window: `deploy/run-controller.sh` starts the controller, and `deploy/run-firefox.sh` opens the managed Firefox. `deploy/pair-phone.sh` pairs a phone from the terminal on either system.
 
-| Say | What happens in Firefox |
-| --- | --- |
-| “Search for jazz on YouTube” | Shows results so you can choose a video. |
-| “Play jazz on YouTube” | Tries to play the first result. |
-| “Open Bluey” | Opens the saved Disney+ series page and tries to start or resume the show. |
-| “Skip the intro” or “Skip the ad” | Presses the skip button when the player offers one. |
-
-Disney+ requires your own subscription. Sign in using the Firefox window from step 2. To add a show to the catalog, copy the Bluey entry in [the catalog](https://github.com/thewhoareyou/stream-remote/blob/main/contracts/catalog.json), update the title, series URL and aliases, then restart the controller.
+</details>
 
 <details>
-<summary><strong>Debian, Ubuntu, Mint — .deb package (alternative to step 2)</strong></summary>
+<summary><strong>Linux with your own Firefox instead of the managed one</strong></summary>
 
-Build and install a package instead of cloning into your home directory — needs `dpkg-deb` on the build machine:
+This skips the extension, so the playback buttons won't work, but phrases still reach the task agent. Install with `deploy/install.sh --agent`, then start your own Firefox with `-marionette` (port 2828). After pairing, try **“Go to YouTube.”**
+
+</details>
+
+<details>
+<summary><strong>.deb package (Debian, Ubuntu, Mint)</strong></summary>
+
+From a git clone, with `dpkg-deb` installed:
 
 ```sh
 deploy/deb/build-deb.sh 0.1.0
@@ -192,101 +249,22 @@ sudo apt install ./dist/stream-remote_0.1.0_all.deb
 systemctl --user enable --now stream-remote-controller
 ```
 
-The package lands in `/opt/stream-remote` (read-only); your config lives in `~/.config/stream-remote` and data in `~/.local/share/stream-remote`, so it never fights the package manager. Then open **Stream Remote Setup** from the app menu for pairing.
-
-</details>
-
-## Privacy
-
-Android sends the recognized text to your computer. To keep speech recognition on your phone, turn on **Remote → On-device speech**. Otherwise Android may use a network speech service. Your computer stores command history for seven days by default. Keep your pairing token private.
-
-## Help and optional features
-
-<details>
-<summary><strong>After a restart or with multiple computers</strong></summary>
-
-The Linux media installer adds the controller to desktop autostart. On the next login, reopen the controlled Firefox with **Stream Remote Setup → Open Firefox (managed)** (or `deploy/run-firefox.sh` in the install folder). If your desktop skips autostart, use **Start controller** in the same window. On Mac, the controller starts at login.
-
-To control another computer, set it up using step 2, then select **Hosts → Add another host** on your phone. With multiple computers paired, **Listen** asks you to tap the one you want.
+The package installs to `/opt/stream-remote` and runs the controller as a systemd user service. Each user's settings stay in their own home folder. Open **Stream Remote Setup** from the app menu and click **First-time setup**, then **Pair phone**.
 
 </details>
 
 <details>
-<summary><strong>Pairing, playback or voice isn’t working</strong></summary>
+<summary><strong>Build the Android app yourself</strong></summary>
 
-- **Remote offline** — Check that the controller is running and the phone can reach the computer. If several addresses appear, use the one on your phone’s network. Use the computer’s address even if you watch through Moonlight.
-- **Lost token** — From the project folder, run `deploy/pairing.sh --rotate`, restart the controller and update each paired phone.
-- **Pause does nothing** — Play one video in the Firefox window opened by `deploy/run-firefox.sh`. If you restarted the controller, close that window and launch it again. If the extension failed to load, open `about:debugging` → **This Firefox** → **Load Temporary Add-on** and select `firefox/manifest.json` in the project.
-- **Buttons work but speech fails** — Allow microphone access and check that Android supports US English speech recognition. With **On-device speech** enabled, check for offline language support too.
-- **Wrong action** — Tap **That didn’t work** to flag the result. To [report an issue](https://github.com/thewhoareyou/stream-remote/issues/new), include the phrase, OS, app version, expected result and actual result. Remove tokens and private details.
-
-</details>
-
-<details>
-<summary><strong>Moonlight, a virtual desktop or Tailscale</strong></summary>
-
-Sunshine and Moonlight carry video and audio. Your phone sends commands directly to the computer running Firefox. Stream Remote works without either streaming tool.
-
-If Sunshine streams a separate Linux desktop, run both launchers inside that session. For display `:99`, set `DISPLAY=:99` and `STREAM_REMOTE_EXPECTED_DISPLAY=:99` in your `controller.env` (in `~/.config/stream-remote/`, or `deploy/` on older installs) before starting the controller. Firefox needs the same display and its matching Xauthority.
-
-For Tailscale Serve, follow the installer’s final instructions for your controller’s HTTP or HTTPS settings. Use the resulting HTTPS address in **Server**. A fresh local install listens on all interfaces on port 8787. Keep it on a trusted network.
-
-</details>
-
-<details>
-<summary><strong>Optional local AI for screen controls</strong></summary>
-
-To try **“Click the first video”**, install and start [Ollama](https://ollama.com/) on the computer and download the vision model.
+Open the `android` folder in [Android Studio](https://developer.android.com/studio), install **Android SDK Platform 37** under **Tools → SDK Manager**, connect your phone with [USB debugging](https://developer.android.com/studio/run/device) and click **Run**. Or, with JDK 21 and `ANDROID_HOME` set:
 
 ```sh
-ollama pull ahmadwaqar/holo-3.1:4b
+cd android
+./gradlew assembleDebug
 ```
 
-The model sees screenshots and can click, type, scroll and press keys. On Linux it controls Firefox. On macOS it can interact with the desktop once you grant Screen Recording and Accessibility to `streamremote-helper`. Watch the first few attempts because it can pick the wrong target.
+Then install `app/build/outputs/apk/debug/app-debug.apk`. Debug builds use a different signing key from releases, so one can't update the other; uninstall first when switching (this clears saved pairings).
 
-Opening the remote temporarily enables tasks on the selected computer. Unrecognized phrases can reach the task agent automatically. Some actions, including the optional Devin CLI integration on macOS, run without Ollama.
-
-</details>
-
-<details>
-<summary><strong>History, remembered commands and other settings</strong></summary>
-
-Edit `controller.env` — it lives at `~/.config/stream-remote/controller.env` (older source installs keep `deploy/controller.env` / `deploy/macos/controller.env`). Restart the controller after changes.
-
-| Setting | Effect |
-| --- | --- |
-| `STREAM_REMOTE_LOG_UTTERANCES=0` | Stops new phrase and agent transcript logs. On startup, clears stored phrases and task text from the database and removes saved review reports. Counts, statuses and older separate transcript files may remain. |
-| `STREAM_REMOTE_ROUTE_RECALL=0` | Stops reusing how previous requests were handled. |
-| `STREAM_REMOTE_REVIEW=0` | Turns off the off-hours review, which suggests improvements without executing them. |
-| `STREAM_REMOTE_UTTERANCE_RETENTION_S` | Sets phrase retention in seconds. |
-| `STREAM_REMOTE_INTERACTION_RETENTION_S` | Sets interaction retention in seconds. |
-| `STREAM_REMOTE_OLLAMA` | Selects the model server. Defaults to `http://127.0.0.1:11434`. |
-| `STREAM_REMOTE_MODEL` | Selects the vision model. |
-| `STREAM_REMOTE_REQUIRE_TS_LOGIN=1` | Requires the Tailscale login header when using Tailscale Serve. Leave off for direct pairing. |
+Maintainers: signed releases are built and checked locally, then uploaded as a GitHub draft for manual approval. See [docs/RELEASING.md](docs/RELEASING.md).
 
 </details>
-
-<details>
-<summary><strong>Linux with your own Firefox profile</strong></summary>
-
-For browser automation without playback buttons, use this setup in place of the Linux commands in step 2. Install `uuidgen` and the other prerequisites first.
-
-```sh
-cd "$HOME/stream-remote"
-deploy/install.sh --agent
-deploy/tls.sh --show
-deploy/run-controller.sh
-```
-
-Start a separate Firefox profile with `-marionette` on port 2828. After pairing, try **“Go to YouTube.”**
-
-</details>
-
-<details>
-<summary><strong>Releasing the Android app (maintainer)</strong></summary>
-
-Signed releases are built and verified locally, then uploaded to a
-GitHub **draft** for manual approval — see [docs/RELEASING.md](docs/RELEASING.md).
-
-</details>
-

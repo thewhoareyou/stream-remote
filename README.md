@@ -7,11 +7,20 @@ Missed a line? Tap **Listen** on your phone and say **“Go back ten seconds.”
 - **Linux** — Control YouTube and Disney+ on a TV connected to your PC or over Moonlight. Try **“Open Bluey.”**
 - **Mac** — Open websites and launch apps. Try **“Launch Calculator.”**
 
-[Free and open source](https://github.com/thewhoareyou/stream-remote/blob/main/LICENSE). These commands work without an API key or a local AI model.
+[Free and open source](https://github.com/thewhoareyou/stream-remote/blob/main/LICENSE). These commands work without an API key or a local AI model. Nothing goes through a cloud service of ours — the phone talks straight to your computer.
+
+> **Status: beta (v0.9).** Android phone only (no iOS yet). The computer can run macOS or Linux (tested on Linux Mint and Fedora 45). No Windows support. Please [report what breaks](https://github.com/thewhoareyou/stream-remote/issues/new).
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/thewhoareyou/stream-remote/d0e0505cff32d920fd09cbab27fb1e3dc4713b0f/docs/screenshots/listen.png" width="26%" alt="Tap a computer to speak a command">
+  <img src="https://raw.githubusercontent.com/thewhoareyou/stream-remote/d0e0505cff32d920fd09cbab27fb1e3dc4713b0f/docs/screenshots/remote.png" width="26%" alt="Android playback controls with Bluey, Pause and Resume buttons">
+  <img src="https://raw.githubusercontent.com/thewhoareyou/stream-remote/d0e0505cff32d920fd09cbab27fb1e3dc4713b0f/docs/screenshots/hosts.png" width="26%" alt="Choose a paired computer or add another host">
+</p>
+<p align="center"><sub>Screens from an earlier preview build. The current app looks much the same.</sub></p>
 
 ## Get started
 
-Pair an **Android 12+ phone** with a **Linux PC or Mac** on the same trusted network.
+Pair an **Android 12+ phone** with a **Linux PC or Mac**. The phone needs to reach the computer: the same Wi-Fi works out of the box, and [Tailscale](https://tailscale.com/) works from anywhere, including mobile data.
 
 ### 1. Install the Android app
 
@@ -61,7 +70,12 @@ Or with no terminal at all: [download the source release](https://github.com/the
 curl -L https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.3/stream-remote-v0.9.3.tar.gz | tar xz && stream-remote-v0.9.3/deploy/install.sh --bridge
 ```
 
-(Prereqs once: `sudo apt install python3-venv openssl uuid-runtime`; after install, `deploy/run-firefox.sh` opens the managed window.)
+Prereqs, once:
+
+- Debian, Ubuntu, Mint: `sudo apt install python3-venv openssl uuid-runtime python3-gi`
+- Fedora: `sudo dnf install python3 openssl util-linux python3-gobject`
+
+The **Stream Remote Setup** window opens when the install finishes, and it stays in your app menu. Use its **Open Firefox (managed)** button to start the Firefox window the remote controls. On Fedora, say yes when the installer offers to open the firewall port.
 
 Both install the controller (the program that receives your commands) and keep its data under `~/.config/stream-remote` + `~/.local/share/stream-remote`. Installing from an extracted archive relocates the runtime to the per-user data dir first, so the download folder can be deleted afterwards; a git checkout stays in place (it IS the managed location).
 
@@ -81,7 +95,7 @@ cd stream-remote
 <details open>
 <summary><strong>Linux — YouTube and Disney+ in Firefox</strong></summary>
 
-Use Firefox 120 or newer. Run these commands from the desktop you want to control. The `apt` command is for Linux Mint. On other distributions, install the equivalent packages, including `uuidgen`.
+Use Firefox 120 or newer. Run these commands from the desktop you want to control. The `apt` command is for Debian, Ubuntu and Mint. On Fedora use `sudo dnf install python3 openssl util-linux python3-gobject`. On other distributions, install the equivalent packages, including `uuidgen`.
 
 ```sh
 cd "$HOME/stream-remote"
@@ -125,12 +139,12 @@ The app builds **ad-hoc signed** — no paid Apple Developer account needed. It 
 
 ### 3. Pair and try a command
 
-On the computer, generate a short-lived pairing code — either open the pairing window (**Stream Remote.app** on Mac from `/Applications` or the menu-bar item; on Linux `deploy/desktop/stream-remote-setup.py`) and click **Pair phone…**, or use the terminal:
+On the computer, open the pairing window and click **Pair phone**:
 
-```sh
-cd "$HOME/stream-remote"
-deploy/pair-phone.sh
-```
+- **Mac** — **Stream Remote** in `/Applications`, or its menu-bar icon.
+- **Linux** — **Stream Remote Setup** in your app menu.
+
+Prefer the terminal? Run `deploy/pair-phone.sh` from the install folder. That's `~/.local/share/stream-remote/app` (Linux) or `~/Library/Application Support/Stream Remote/app` (Mac) for a download, or your git clone.
 
 Both show a pairing URI (and a QR code) that lives for about two minutes. In the app's **Add host**, paste or scan the code and tap **Pair with code** — it already carries the computer's address and certificate fingerprint, so there is nothing else to type and no certificate prompt. Back on the computer, confirm the approval prompt. Each phone that pairs this way gets its own revocable credential; the master token is never sent.
 
@@ -168,7 +182,7 @@ For one-tap access next time, choose **Pin "Listen" shortcut** on the **Remote**
 Disney+ requires your own subscription. Sign in using the Firefox window from step 2. To add a show to the catalog, copy the Bluey entry in [the catalog](https://github.com/thewhoareyou/stream-remote/blob/main/contracts/catalog.json), update the title, series URL and aliases, then restart the controller.
 
 <details>
-<summary><strong>Linux Mint — .deb package (alternative to step 2)</strong></summary>
+<summary><strong>Debian, Ubuntu, Mint — .deb package (alternative to step 2)</strong></summary>
 
 Build and install a package instead of cloning into your home directory — needs `dpkg-deb` on the build machine:
 
@@ -191,7 +205,7 @@ Android sends the recognized text to your computer. To keep speech recognition o
 <details>
 <summary><strong>After a restart or with multiple computers</strong></summary>
 
-The Linux media installer adds the controller to desktop autostart. On the next login, run `~/stream-remote/deploy/run-firefox.sh` to reopen the same Firefox profile. If your desktop skips autostart, start `~/stream-remote/deploy/run-controller.sh` first. On Mac, the controller starts at login.
+The Linux media installer adds the controller to desktop autostart. On the next login, reopen the controlled Firefox with **Stream Remote Setup → Open Firefox (managed)** (or `deploy/run-firefox.sh` in the install folder). If your desktop skips autostart, use **Start controller** in the same window. On Mac, the controller starts at login.
 
 To control another computer, set it up using step 2, then select **Hosts → Add another host** on your phone. With multiple computers paired, **Listen** asks you to tap the one you want.
 
@@ -276,13 +290,3 @@ GitHub **draft** for manual approval — see [docs/RELEASING.md](docs/RELEASING.
 
 </details>
 
-<details>
-<summary><strong>App screenshots from the 0.7.2 preview</strong></summary>
-
-<p align="center">
-  <img src="https://raw.githubusercontent.com/thewhoareyou/stream-remote/d0e0505cff32d920fd09cbab27fb1e3dc4713b0f/docs/screenshots/listen.png" width="26%" alt="Tap a computer to speak a command">
-  <img src="https://raw.githubusercontent.com/thewhoareyou/stream-remote/d0e0505cff32d920fd09cbab27fb1e3dc4713b0f/docs/screenshots/remote.png" width="26%" alt="Android playback controls with Bluey, Pause and Resume buttons">
-  <img src="https://raw.githubusercontent.com/thewhoareyou/stream-remote/d0e0505cff32d920fd09cbab27fb1e3dc4713b0f/docs/screenshots/hosts.png" width="26%" alt="Choose a paired computer or add another host">
-</p>
-
-</details>

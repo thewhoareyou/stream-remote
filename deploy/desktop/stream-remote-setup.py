@@ -121,6 +121,64 @@ def tls_identity():
         return None
 
 
+def tailscale_route():
+    """The HTTPS URL a phone reaches through `tailscale serve` — the
+    root proxy must point at THIS controller's port. Funnel routes and
+    unrelated services never match; ambiguity returns None."""
+    exe = next((p for p in ("/usr/bin/tailscale", "/usr/local/bin/tailscale",
+                            "/snap/bin/tailscale")
+                if os.path.exists(p)), None)
+    if not exe:
+        return None
+    try:
+        out = subprocess.run([exe, "serve", "status", "--json"],
+                             capture_output=True, text=True, timeout=10)
+        if out.returncode != 0:
+            return None
+        cfg = json.loads(out.stdout)
+    except Exception:
+        return None
+    ours = {f"http://127.0.0.1:{_PORT}", f"http://127.0.0.1:{_PORT}/",
+            f"http://localhost:{_PORT}", f"http://localhost:{_PORT}/"}
+    funnel = cfg.get("AllowFunnel") or {}
+    found = set()
+    for key, site in (cfg.get("Web") or {}).items():
+        try:
+            host, _, port = key.rpartition(":")
+            if not host.endswith(".ts.net") or not port.isdigit():
+                continue
+            if (cfg.get("TCP") or {}).get(port, {}).get("HTTPS") is not True \
+                    or funnel.get(key):
+                continue
+            proxy = ((site.get("Handlers") or {}).get("/") or {}).get("Proxy")
+            if proxy in ours:
+                found.add("https://" + host if port == "443"
+                          else "https://" + key)
+        except AttributeError:
+            continue
+    return found.pop() if len(found) == 1 else None
+
+
+def phone_endpoint():
+    """(url, pin, note) the phone should reach — TLS LAN gets the cert
+    pin, Tailscale gets normal CA verification, neither gets an error."""
+    if _TLS_CERT:
+        fp = tls_identity()
+        if not fp:
+            return None, None, (f"TLS is configured but {_TLS_CERT} is "
+                                "missing or unreadable — run deploy/tls.sh")
+        return (f"https://{lan_ip()}:{_PORT}", fp,
+                "direct over LAN — phone needs the same Wi-Fi")
+    url = tailscale_route()
+    if url:
+        return url, "", ("via Tailscale Serve — keep the VPN on for "
+                         "both devices")
+    return None, None, (
+        "No phone-reachable route — either connect Tailscale and run "
+        f"'tailscale serve --bg --https=8999 http://127.0.0.1:{_PORT}', "
+        "or run deploy/tls.sh for same-Wi-Fi pairing, then try again.")
+
+
 def qr_image(uri, px=220):
     """Render the URI to a GdkPixbuf-loadable PNG via python3-qrcode;
     None when the lib is absent (the text URI is the fallback)."""
@@ -290,8 +348,10 @@ class SetupWindow(Gtk.Window):
         if self.invite:      # cancel any earlier open invite first
             call("POST", "/v1/pair/cancel", {"invite": self.invite})
             self.invite = None
-        fp = tls_identity()
-        endpoint = f"https://{lan_ip()}:8787"
+        endpoint, fp, note = phone_endpoint()
+        if not endpoint:
+            self.pair_info.set_text(note)
+            return
         res, code = call("POST", "/v1/pair/invite", {
             "endpoint": endpoint, "fingerprint": fp or "",
             "label": socket.gethostname()})
@@ -302,6 +362,7 @@ class SetupWindow(Gtk.Window):
             return
         self.invite = res["invite"]
         uri = res["uri"]
+        self._route_note = note
         for child in list(self.pair_box.get_children())[2:]:
             self.pair_box.remove(child)
         qr = qr_image(uri)
@@ -315,7 +376,7 @@ class SetupWindow(Gtk.Window):
         self.pair_box.pack_start(uri_lbl, False, False, 0)
         self.pair_box.show_all()
         self.pair_info.set_text(
-            "Point the phone's 'Pair with code' at this — "
+            f"{note} — point the phone's 'Pair with code' at this; "
             "it stops working after the window or on approval.")
 
     def _poll_pending(self):

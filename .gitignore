@@ -8,6 +8,14 @@ dist/
 deploy/macos/controller.env
 *.apk
 
+# release signing material — never committed, lives in ~/.android
+*.jks
+*.keystore
+keystore.properties
+stream-remote-release.properties
+stream-remote-release.fingerprint
+release-output/
+
 # macOS runtime + helper build artifacts
 run/
 deploy/macos/bin/

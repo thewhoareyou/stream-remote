@@ -11,9 +11,18 @@ Missed a line? Tap **Listen** on your phone and say **“Go back ten seconds.”
 
 ## Get started
 
-Pair an **Android 12+ phone** with a **Linux PC or Mac** on the same trusted network. **This preview requires building the Android app from source.**
+Pair an **Android 12+ phone** with a **Linux PC or Mac** on the same trusted network.
 
 ### 1. Install the Android app
+
+Download **Stream-Remote.apk** from the [latest release](https://github.com/thewhoareyou/stream-remote/releases) and open it on your phone. If Android asks, allow installation for the browser or file manager you downloaded with — sideloading is per-app, not a global switch.
+
+You should see **Add host**. Leave it open.
+
+> **Switching from a self-built debug APK?** Android refuses signature changes — the release build will NOT install over a differently signed one. Before uninstalling the old build, note your host addresses and pairing tokens: uninstalling clears saved pairings.
+
+<details>
+<summary>Prefer to build it yourself? (Android Studio / Gradle)</summary>
 
 On the computer you want to control, use [Git](https://git-scm.com/downloads) to download the project.
 
@@ -27,25 +36,28 @@ cd stream-remote
 2. Under **Tools → SDK Manager**, install **Android SDK Platform 37**.
 3. [Enable USB debugging and connect your phone](https://developer.android.com/studio/run/device). Select it in Android Studio and click **Run**.
 
-You should see **Add host** on your phone. Leave it open.
-
-<details>
-<summary>Prefer to build an APK from the terminal?</summary>
-
-Use JDK 21 and Android SDK Platform 37. Set `JAVA_HOME` and `ANDROID_HOME` to their installation folders, then run the following in a separate terminal.
+Or from the terminal with JDK 21 and `ANDROID_HOME` set:
 
 ```sh
 cd "$HOME/stream-remote/android"
 ./gradlew assembleDebug
 ```
 
-Copy `app/build/outputs/apk/debug/app-debug.apk` from that directory to your phone and open it to install.
+Copy `app/build/outputs/apk/debug/app-debug.apk` to your phone and open it to install. Debug builds are signed with the Android debug key — they do not upgrade to or from release builds.
 
 </details>
 
 ### 2. Start Stream Remote on your computer
 
-Install the controller, the small program that receives commands from your phone. Both systems need Python 3.10+ with `venv` and OpenSSL.
+On the computer, clone the project if you haven't already.
+
+```sh
+cd "$HOME"
+git clone https://github.com/thewhoareyou/stream-remote.git
+cd stream-remote
+```
+
+Install the controller — the small program that receives commands from your phone. Both systems need Python 3.10+ with `venv` and OpenSSL.
 
 **Save the pairing token when it appears.** The installer prints it only once.
 
@@ -200,6 +212,14 @@ deploy/run-controller.sh
 ```
 
 Start a separate Firefox profile with `-marionette` on port 2828. After pairing, try **“Go to YouTube.”**
+
+</details>
+
+<details>
+<summary><strong>Releasing the Android app (maintainer)</strong></summary>
+
+Signed releases are built and verified locally, then uploaded to a
+GitHub **draft** for manual approval — see [docs/RELEASING.md](docs/RELEASING.md).
 
 </details>
 

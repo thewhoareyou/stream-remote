@@ -49,17 +49,24 @@ Copy `app/build/outputs/apk/debug/app-debug.apk` to your phone and open it to in
 
 ### 2. Start Stream Remote on your computer
 
-On the computer, clone the project if you haven't already.
+**Mac — the short version:** [download the source release](https://github.com/thewhoareyou/stream-remote/releases/download/v0.9.0/stream-remote-v0.9.0.tar.gz), double-click it to extract, open the folder and double-click **`Install Stream Remote.command`**. A Terminal window does the rest and the pairing window opens by itself. First time only: install the Command Line Tools once with `xcode-select --install`.
+
+**Linux — the short version:** download and extract the same archive, then in a terminal run `deploy/install.sh --bridge` inside the folder.
+
+Both install the controller (the program that receives your commands) and keep its data under `~/.config/stream-remote` + `~/.local/share/stream-remote` — the extracted folder can be deleted afterwards.
+
+**Save the pairing token when it appears.** The installer prints it only once — it is the manual-entry fallback, and also the master credential for scripts.
+
+<details>
+<summary>Full per-platform details (or install from a git clone)</summary>
+
+Both systems need Python 3.10+ with `venv` and OpenSSL.
 
 ```sh
 cd "$HOME"
 git clone https://github.com/thewhoareyou/stream-remote.git
 cd stream-remote
 ```
-
-Install the controller — the small program that receives commands from your phone. Both systems need Python 3.10+ with `venv` and OpenSSL.
-
-**Save the pairing token when it appears.** The installer prints it only once — it is the manual-entry fallback, and also the master credential for scripts.
 
 <details open>
 <summary><strong>Linux — YouTube and Disney+ in Firefox</strong></summary>
@@ -103,6 +110,7 @@ To reopen the window later, click the menu-bar item or open `/Applications/Strea
 
 The app builds **ad-hoc signed** — no paid Apple Developer account needed. It is a companion UI only: the controller still does the work and must be running. App launching works with no extra permissions; desktop capture/clicks need the optional `deploy/macos/install-helper.sh` (Screen Recording + Accessibility grants). A signed, notarized Mac download is planned for a later release — the local build is never published.
 
+</details>
 </details>
 
 ### 3. Pair and try a command

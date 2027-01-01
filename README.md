@@ -103,14 +103,14 @@ The controller runs in the background.
 
 ### 3. Pair and try a command
 
-On the computer, generate a short-lived pairing code:
+On the computer, generate a short-lived pairing code — either open **Stream Remote Setup** (Linux: `deploy/desktop/stream-remote-setup.py`; Mac: build `deploy/macos/menubar/build-menubar.sh` for a menu-bar app) and click **Pair phone**, or use the terminal:
 
 ```sh
 cd "$HOME/stream-remote"
 deploy/pair-phone.sh
 ```
 
-It prints a pairing URI (and a QR code if `qrencode` is installed). In the app's **Add host**, paste the code and tap **Pair with code** — the URI already carries the computer's address and certificate fingerprint, so there is nothing else to type and no certificate prompt. Back on the computer, confirm the approval prompt. Each phone that pairs this way gets its own revocable credential; the master token is never sent.
+Both show a pairing URI (and a QR code) that lives for about two minutes. In the app's **Add host**, paste or scan the code and tap **Pair with code** — it already carries the computer's address and certificate fingerprint, so there is nothing else to type and no certificate prompt. Back on the computer, confirm the approval prompt. Each phone that pairs this way gets its own revocable credential; the master token is never sent.
 
 <details>
 <summary>Prefer manual entry? (the token from step 2)</summary>
@@ -127,12 +127,12 @@ Tap **Save pairing**. If asked, compare the certificate fingerprint with the one
 
 </details>
 
-To remove a phone later: `curl -X POST https://…/v1/devices/revoke -H "Authorization: Bearer <token>" -H 'content-type: application/json' -d '{"device_id":"…"}'` — revoking one leaves the others connected.
+To remove a phone later, open **Stream Remote Setup → Devices** (or the Mac menu-bar icon) and tap **Revoke** — revoking one leaves the others connected. From anywhere: `curl -X POST https://…/v1/devices/revoke -H "Authorization: Bearer <token>" -H 'content-type: application/json' -d '{"device_id":"…"}'`.
 
 - **Linux** — Tap **Pause**. When the video stops, tap **Listen**, allow microphone access and say **“Resume.”** The video should start playing again.
 - **Mac** — Tap **Listen**, allow microphone access and say **“Launch Calculator.”** Calculator should open on your Mac.
 
-For one-tap access next time, choose **Pin "Listen" shortcut** on the **Remote** tab.
+For one-tap access next time, choose **Pin "Listen" shortcut** on the **Remote** tab. To keep a command handy, tap **Save last as favorite** after running it (or type a phrase like "play jazz") — favorites appear as buttons under **Remote** and are stored on the computer, so every paired phone sees them. Long-press a favorite to remove it.
 
 ## More commands for Linux
 
@@ -143,7 +143,22 @@ For one-tap access next time, choose **Pin "Listen" shortcut** on the **Remote**
 | “Open Bluey” | Opens the saved Disney+ series page and tries to start or resume the show. |
 | “Skip the intro” or “Skip the ad” | Presses the skip button when the player offers one. |
 
-Disney+ requires your own subscription. Sign in using the Firefox window from step 2. To add a favorite, copy the Bluey entry in [the catalog](https://github.com/thewhoareyou/stream-remote/blob/main/contracts/catalog.json), update the title, series URL and aliases, then restart the controller.
+Disney+ requires your own subscription. Sign in using the Firefox window from step 2. To add a show to the catalog, copy the Bluey entry in [the catalog](https://github.com/thewhoareyou/stream-remote/blob/main/contracts/catalog.json), update the title, series URL and aliases, then restart the controller.
+
+<details>
+<summary><strong>Linux Mint — .deb package (alternative to step 2)</strong></summary>
+
+Build and install a package instead of cloning into your home directory — needs `dpkg-deb` on the build machine:
+
+```sh
+deploy/deb/build-deb.sh 0.1.0
+sudo apt install ./dist/stream-remote_0.1.0_all.deb
+systemctl --user enable --now stream-remote-controller
+```
+
+The package lands in `/opt/stream-remote` (read-only); your config lives in `~/.config/stream-remote` and data in `~/.local/share/stream-remote`, so it never fights the package manager. Then open **Stream Remote Setup** from the app menu for pairing.
+
+</details>
 
 ## Privacy
 

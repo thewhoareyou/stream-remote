@@ -123,6 +123,9 @@ echo "controller healthy on :$PORT"
 echo "== pairing window =="
 "$REPO/deploy/macos/menubar/build-menubar.sh"
 mkdir -p "$HOME/Applications"
+# replace wholesale — cp -R over an existing bundle leaves stale
+# resources and breaks `codesign --strict` on the installed copy
+rm -rf "$APP_DST"
 cp -R "$REPO/deploy/macos/menubar/dist/Stream Remote.app" "$APP_DST"
 codesign --verify --strict "$APP_DST" >/dev/null 2>&1 || {
     echo "installed app failed signature check — not opening" >&2; exit 1; }

@@ -261,6 +261,77 @@ class TestPairing(unittest.TestCase):
         self.assertEqual(json.loads(res.body)["code"],
                          "invite_expired")
 
+    def test_approve_after_deadline_is_refused(self):
+        invite, _ = self._invite()
+        asyncio.run(app.pair_redeem(self._req(
+            {"invite": invite, "device": "x"})))
+        app.ledger._conn.execute(
+            "UPDATE pair_invites SET expires=? WHERE invite_id=?",
+            (time.time() - 1, invite))
+        app.ledger._conn.commit()
+        res = asyncio.run(app.pair_approve(self._req(
+            {"invite": invite, "label": "x"})))
+        self.assertEqual(res.status_code, 410)
+        # and the invite is terminally expired — no zombie approval
+        res = asyncio.run(app.pair_redeem(self._req(
+            {"invite": invite, "device": "x"})))
+        self.assertEqual(res.status_code, 410)
+
+    def test_collect_after_deadline_is_refused(self):
+        invite, _ = self._invite()
+        asyncio.run(app.pair_redeem(self._req(
+            {"invite": invite, "device": "x"})))
+        asyncio.run(app.pair_approve(self._req(
+            {"invite": invite, "label": "x"})))
+        app.ledger._conn.execute(
+            "UPDATE pair_invites SET expires=? WHERE invite_id=?",
+            (time.time() - 1, invite))
+        app.ledger._conn.commit()
+        res = asyncio.run(app.pair_redeem(self._req(
+            {"invite": invite, "device": "x"})))
+        self.assertEqual(res.status_code, 410)
+        # the staged raw credential was cleared with the expiry —
+        # nothing reusable sits in the row
+        cred = app.ledger._conn.execute(
+            "SELECT credential FROM pair_invites WHERE invite_id=?",
+            (invite,)).fetchone()[0]
+        self.assertIsNone(cred)
+
+    def test_second_device_cannot_claim_a_pending_invite(self):
+        invite, _ = self._invite()
+        asyncio.run(app.pair_redeem(self._req(
+            {"invite": invite, "device": "phone A"})))
+        res = asyncio.run(app.pair_redeem(self._req(
+            {"invite": invite, "device": "phone B"})))
+        self.assertEqual(res.status_code, 409)
+        # approval binds to A's claim; B can't collect the credential
+        asyncio.run(app.pair_approve(self._req(
+            {"invite": invite, "label": "phone A"})))
+        res = asyncio.run(app.pair_redeem(self._req(
+            {"invite": invite, "device": "phone B"})))
+        self.assertEqual(res.status_code, 409)
+        res = asyncio.run(app.pair_redeem(self._req(
+            {"invite": invite, "device": "phone A"})))
+        self.assertEqual(res["code"], "approved")
+
+    def test_sweep_retires_expired_invites_and_stale_devices(self):
+        invite, _ = self._invite()
+        asyncio.run(app.pair_redeem(self._req(
+            {"invite": invite, "device": "x"})))
+        asyncio.run(app.pair_approve(self._req(
+            {"invite": invite, "label": "x"})))
+        app.ledger._conn.execute(
+            "UPDATE pair_invites SET expires=? WHERE invite_id=?",
+            (time.time() - 1, invite))
+        app.ledger._conn.commit()
+        out = app.ledger.sweep_pairing()
+        self.assertEqual(out["expired_invites"], 1)
+        row = app.ledger._conn.execute(
+            "SELECT state, credential FROM pair_invites WHERE invite_id=?",
+            (invite,)).fetchone()
+        self.assertEqual(row[0], "expired")
+        self.assertIsNone(row[1])
+
     def test_revoke_device_blocks_only_it(self):
         invite, _ = self._invite()
         asyncio.run(app.pair_redeem(self._req(

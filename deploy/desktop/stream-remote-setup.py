@@ -15,7 +15,9 @@ endpoints — no token is needed and nothing is stored here:
 """
 import json
 import os
+import shlex
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -26,8 +28,46 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
-CTRL = "http://127.0.0.1:8787"
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+
+
+def _env_file():
+    """Same resolution as deploy/env-paths.sh: XDG first, then the
+    legacy repo-side env files."""
+    if os.environ.get("STREAM_REMOTE_ENV"):
+        return os.environ["STREAM_REMOTE_ENV"]
+    for c in (os.path.join(os.environ.get(
+                    "XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
+                    "stream-remote", "controller.env"),
+              os.path.join(REPO, "deploy", "macos", "controller.env"),
+              os.path.join(REPO, "deploy", "controller.env")):
+        if os.path.exists(c):
+            return c
+    return None
+
+
+def _env_vars():
+    env = _env_file()
+    out = {}
+    if env:
+        for line in open(env):
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, _, v = line.partition("=")
+                out[k.strip()] = v.strip()
+    return out
+
+
+# One source of truth for local transport: https when the env enables
+# TLS — a TLS listener rejects plain HTTP, which is how 'working
+# controller shows offline' happens.
+_ENV = _env_vars()
+_PORT = _ENV.get("STREAM_REMOTE_PORT", "8787")
+_TLS_CERT = _ENV.get("STREAM_REMOTE_TLS_CERT", "")
+CTRL = (f"https://127.0.0.1:{_PORT}" if _TLS_CERT
+        else f"http://127.0.0.1:{_PORT}")
+_CTX = (ssl.create_default_context(cafile=_TLS_CERT) if _TLS_CERT
+        else None)
 
 
 def call(method, path, body=None, timeout=6):
@@ -36,7 +76,8 @@ def call(method, path, body=None, timeout=6):
         data=json.dumps(body or {}).encode() if body is not None else None,
         headers={"content-type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with urllib.request.urlopen(req, timeout=timeout,
+                                    context=_CTX) as r:
             return json.loads(r.read()), r.status
     except urllib.error.HTTPError as e:
         try:
@@ -120,14 +161,95 @@ class SetupWindow(Gtk.Window):
         self.status_lbl = Gtk.Label(label="checking…", xalign=0)
         self.status_lbl.set_line_wrap(True)
         box.pack_start(self.status_lbl, False, False, 0)
-        hint = Gtk.Label(
-            xalign=0, use_markup=True,
-            label=("start: <tt>deploy/run-controller.sh</tt>\n"
-                   "bridge hosts: <tt>deploy/run-firefox.sh</tt> "
-                   "opens the managed Firefox"))
-        hint.set_line_wrap(True)
-        box.pack_start(hint, False, False, 0)
+
+        self.init_btn = Gtk.Button(label="First-time setup…")
+        self.init_btn.connect("clicked", self._initialize)
+        self.init_btn.set_tooltip_text(
+            "Create config, TLS cert, pairing token and the managed "
+            "Firefox profile — runs deploy/linux/install.sh once")
+        box.pack_start(self.init_btn, False, False, 0)
+
+        self.start_btn = Gtk.Button(label="Start controller")
+        self.start_btn.connect("clicked", self._start_controller)
+        box.pack_start(self.start_btn, False, False, 0)
+
+        ff_btn = Gtk.Button(label="Open Firefox (managed)")
+        ff_btn.connect("clicked", self._open_firefox)
+        ff_btn.set_tooltip_text("deploy/run-firefox.sh — the bridge "
+                                "profile with the extension loaded")
+        box.pack_start(ff_btn, False, False, 0)
+
+        self.status_msg = Gtk.Label(label="", xalign=0)
+        self.status_msg.set_line_wrap(True)
+        box.pack_start(self.status_msg, False, False, 0)
         self.nb.append_page(box, Gtk.Label(label="Status"))
+
+    def _initialize(self, _b):
+        env = _env_file()
+        if env and os.path.exists(env):
+            self.status_msg.set_text(
+                f"Config already exists ({env}) — nothing to initialize.")
+            return
+        script = os.path.join(REPO, "deploy", "linux", "install.sh")
+        if not os.path.exists(script):
+            self.status_msg.set_text("No installer at " + script)
+            return
+        self.status_msg.set_text(
+            "Initializing — creating config, cert and profile…")
+        def run():
+            p = subprocess.run(["bash", script, "--bridge"],
+                               capture_output=True, text=True)
+            tail = "\n".join((p.stdout + p.stderr).splitlines()[-6:])
+            GLib.idle_add(self.status_msg.set_text,
+                          tail or "done — start the controller next")
+            GLib.idle_add(self._refresh_status)
+        import threading
+        threading.Thread(target=run, daemon=True).start()
+
+    def _controller_running(self):
+        res, _ = call("GET", "/v1/pair/pending", timeout=2)
+        return res is not None
+
+    def _start_controller(self, _b):
+        if self._controller_running():
+            self.status_msg.set_text("Controller is already running.")
+            return
+        env = _env_file()
+        if not env:
+            self.status_msg.set_text(
+                "No config yet — run First-time setup first.")
+            return
+        # a user unit takes precedence; fall back to the script
+        try:
+            subprocess.run(
+                ["systemctl", "--user", "start",
+                 "stream-remote-controller"],
+                capture_output=True, timeout=10, check=True)
+            self.status_msg.set_text("Controller started (systemd --user).")
+        except Exception:
+            launcher = os.path.join(REPO, "deploy", "run-controller.sh")
+            if os.path.exists(launcher):
+                subprocess.Popen(
+                    ["bash", launcher],
+                    stdout=open("/tmp/sr-controller.log", "ab"),
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True)
+                self.status_msg.set_text(
+                    "Controller launching — log: /tmp/sr-controller.log")
+            else:
+                self.status_msg.set_text("No launcher found.")
+
+    def _open_firefox(self, _b):
+        launcher = os.path.join(REPO, "deploy", "run-firefox.sh")
+        if not os.path.exists(launcher):
+            self.status_msg.set_text(
+                "No managed Firefox on this host (agent install).")
+            return
+        subprocess.Popen(["bash", launcher],
+                         stdout=open("/tmp/sr-firefox.log", "ab"),
+                         stderr=subprocess.STDOUT, start_new_session=True)
+        self.status_msg.set_text("Firefox launching — sign in to your "
+                                 "streaming service in that window.")
 
     def _refresh_status(self):
         res, code = call("GET", "/v1/state")

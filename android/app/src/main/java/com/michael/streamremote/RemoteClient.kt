@@ -112,8 +112,17 @@ object RemoteClient {
                 setRequestProperty("Authorization", "Bearer $token")
             }
             when (val rc = c.responseCode) {
-                in 200..299 -> Probe.Connected(
-                    c.inputStream.readBytes().toString(Charsets.UTF_8))
+                in 200..299 -> {
+                    val body = c.inputStream.readBytes()
+                        .toString(Charsets.UTF_8)
+                    // a 2xx alone isn't proof — a captive portal or
+                    // stray server can answer one. The real endpoint
+                    // returns JSON carrying a status field.
+                    val ok = runCatching {
+                        JSONObject(body).optString("status")
+                            .isNotEmpty() }.getOrDefault(false)
+                    if (ok) Probe.Connected(body) else Probe.Unreachable
+                }
                 401, 403 -> Probe.AuthRejected(rc)
                 else -> Probe.Unreachable
             }

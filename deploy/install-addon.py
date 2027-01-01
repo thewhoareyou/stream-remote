@@ -14,9 +14,15 @@ import time
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("STREAM_REMOTE_MARIONETTE_PORT", "2828"))
-XPI = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser(
-    "~/stream-remote/dist/stream-remote-unsigned.xpi"
-)
+XPI = next((a for a in sys.argv[1:] if not a.startswith("--")),
+           os.path.join(
+               os.environ.get("XDG_DATA_HOME",
+                              os.path.expanduser("~/.local/share")),
+               "stream-remote", "dist", "stream-remote-unsigned.xpi"))
+# A signed .xpi installs PERMANENTLY (survives restarts, no marionette
+# needed afterwards); an unsigned build can only ride as a temporary
+# addon and must be reinstalled every launch.
+PERMANENT = "--permanent" in sys.argv[1:]
 DEADLINE = time.monotonic() + 60
 
 
@@ -70,7 +76,8 @@ try:
     _, buf = command(sock, buf, msg_id, "WebDriver:NewSession", {"capabilities": {}})
     msg_id += 1
     result, buf = command(
-        sock, buf, msg_id, "Addon:Install", {"path": XPI, "temporary": True}
+        sock, buf, msg_id, "Addon:Install",
+        {"path": XPI, "temporary": not PERMANENT}
     )
     print(json.dumps({"installed": result.get("value")}))
 finally:

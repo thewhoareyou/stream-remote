@@ -191,7 +191,7 @@ To control another computer, set it up using step 2, then select **Hosts → Add
 
 Sunshine and Moonlight carry video and audio. Your phone sends commands directly to the computer running Firefox. Stream Remote works without either streaming tool.
 
-If Sunshine streams a separate Linux desktop, run both launchers inside that session. For display `:99`, set `DISPLAY=:99` and `STREAM_REMOTE_EXPECTED_DISPLAY=:99` in `deploy/controller.env` before starting the controller. Firefox needs the same display and its matching Xauthority.
+If Sunshine streams a separate Linux desktop, run both launchers inside that session. For display `:99`, set `DISPLAY=:99` and `STREAM_REMOTE_EXPECTED_DISPLAY=:99` in your `controller.env` (in `~/.config/stream-remote/`, or `deploy/` on older installs) before starting the controller. Firefox needs the same display and its matching Xauthority.
 
 For Tailscale Serve, follow the installer’s final instructions for your controller’s HTTP or HTTPS settings. Use the resulting HTTPS address in **Server**. A fresh local install listens on all interfaces on port 8787. Keep it on a trusted network.
 
@@ -215,7 +215,7 @@ Opening the remote temporarily enables tasks on the selected computer. Unrecogni
 <details>
 <summary><strong>History, remembered commands and other settings</strong></summary>
 
-Edit `deploy/controller.env` on Linux or `deploy/macos/controller.env` on Mac. Restart the controller after changes.
+Edit `controller.env` — it lives at `~/.config/stream-remote/controller.env` (older source installs keep `deploy/controller.env` / `deploy/macos/controller.env`). Restart the controller after changes.
 
 | Setting | Effect |
 | --- | --- |

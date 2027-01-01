@@ -68,7 +68,7 @@ Priority: optional
 Architecture: all
 Maintainer: Stream Remote <noreply@localhost>
 Depends: python3 (>= 3.10), python3-venv, openssl, uuid-runtime | util-linux
-Recommends: python3-gi, qrencode, firefox | firefox-esr
+Recommends: python3-gi, python3-qrcode, qrencode, firefox | firefox-esr
 Description: Phone-controlled remote for this desktop
  Voice + button remote: pairs an Android phone with this computer over
  HTTPS (cert-pinned LAN, or tailscale). The 'Pair phone' flow runs from
@@ -102,5 +102,5 @@ DEB="$OUT/stream-remote_${VER}_all.deb"
 dpkg-deb --build --root-owner-group "$STAGE" "$DEB"
 echo "built $DEB"
 echo "install: sudo apt install $DEB"
-echo "then (as the desktop user): systemctl --user enable --now" \
-     "stream-remote-controller; open 'Stream Remote Setup'"
+echo "then (as the desktop user): open 'Stream Remote Setup' ->"
+echo "  First-time setup -> Start controller -> Pair phone"

@@ -116,6 +116,13 @@ class MainActivity : Activity() {
 
         if (LockStore.hasPin(this) && !LockStore.unlocked(this)) {
             showLock()
+        } else if (intent.data?.scheme == "sr" &&
+                   intent.data?.host == "pair") {
+            // Scanned QR / tapped pairing link arrives already filled
+            showPairing()
+            findViewById<EditText>(R.id.pair_code).setText(
+                intent.dataString)
+            redeemPairCode()
         } else if (PairingStore.isPaired(this)) {
             if (intent.getStringExtra("tab") == "hosts") showHosts()
             else showRemote()
@@ -303,7 +310,13 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.getStringExtra("tab") == "hosts" &&
+        if (intent.data?.scheme == "sr" && intent.data?.host == "pair"
+                && LockStore.unlocked(this)) {
+            showPairing()
+            findViewById<EditText>(R.id.pair_code).setText(
+                intent.dataString)
+            redeemPairCode()
+        } else if (intent.getStringExtra("tab") == "hosts" &&
                 PairingStore.isPaired(this) && LockStore.unlocked(this))
             showHosts()
     }
@@ -480,20 +493,13 @@ class MainActivity : Activity() {
                                 "Approved but no credential came back" }
                             return@execute
                         }
-                        // Approved credential is already pinned by the
-                        // URI's fingerprint — save + verify like the
-                        // manual path.
+                        // Approved credential is pinned by the URI's
+                        // fingerprint — verify through the SAME probe
+                        // + mapping as manual pairing before saving.
                         val certPin = pin.takeIf { it.isNotEmpty() }
-                        PairingStore.save(this@MainActivity, label,
-                            ep, token, certPin)
                         val p = RemoteClient.probe(ep, token, certPin)
                         runOnUiThread {
-                            showRemote()
-                            lastResult.text = when (p) {
-                                is RemoteClient.Probe.Connected ->
-                                    "Connected (code): ${label.ifEmpty { ep }}"
-                                else -> "Paired — verify on first command"
-                            }
+                            finishPairing(label, ep, token, certPin, p)
                         }
                         return@execute
                     }
@@ -554,12 +560,14 @@ class MainActivity : Activity() {
     /** One mapping, both cert paths: Connected only on a valid
      *  /v1/state response. A wrong token, changed cert or dead host
      *  each keeps its own actionable state — and a changed cert saves
-     *  nothing. */
+     *  nothing. A FAILED probe never overwrites a working host of the
+     *  same name — remove it first if you really mean to replace it. */
     private fun finishPairing(label: String, endpoint: String,
                               token: String, pin: String?,
                               p: RemoteClient.Probe) {
         val name = label.ifEmpty { "host" }
         val pinned = if (pin != null) " (cert pinned)" else ""
+        val replacing = PairingStore.hosts(this).any { it.label == label }
         when (p) {
             is RemoteClient.Probe.Connected -> {
                 PairingStore.save(this, label, endpoint, token, pin)
@@ -567,16 +575,28 @@ class MainActivity : Activity() {
                 lastResult.text = "Connected$pinned: $name"
             }
             is RemoteClient.Probe.AuthRejected -> {
-                PairingStore.save(this, label, endpoint, token, pin)
-                showRemote()
-                lastResult.text =
-                    "Saved$pinned: $name — token rejected (check token)"
+                if (replacing) {
+                    findViewById<TextView>(R.id.pair_status).text =
+                        "Token rejected — kept the existing pairing " +
+                        "for $name (remove it first to replace)"
+                } else {
+                    PairingStore.save(this, label, endpoint, token, pin)
+                    showRemote()
+                    lastResult.text =
+                        "Saved$pinned: $name — token rejected (check token)"
+                }
             }
             is RemoteClient.Probe.Unreachable -> {
-                PairingStore.save(this, label, endpoint, token, pin)
-                showRemote()
-                lastResult.text = "Saved offline$pinned: $name " +
-                    "(unreachable — checked on first command)"
+                if (replacing) {
+                    findViewById<TextView>(R.id.pair_status).text =
+                        "Unreachable — kept the existing pairing for " +
+                        "$name (remove it first to replace)"
+                } else {
+                    PairingStore.save(this, label, endpoint, token, pin)
+                    showRemote()
+                    lastResult.text = "Saved offline$pinned: $name " +
+                        "(unreachable — checked on first command)"
+                }
             }
             is RemoteClient.Probe.CertMismatch -> {
                 findViewById<TextView>(R.id.pair_status).text =
@@ -636,41 +656,74 @@ class MainActivity : Activity() {
 
     // ---------- favorites ----------
 
-    /** "Save last as favorite" — keeps the last successful command, or
-     *  a typed phrase that replays through the task tier. Favorites
-     *  live on the host so every paired phone sees them. */
+    /** Display label is the user's name for it; the ACTION is whatever
+     *  was saved — a parsed command or a phrase replayed through the
+     *  same routing it originally took. The two never conflate. */
+    private data class Fav(val label: String, val op: String? = null,
+                           val title: String? = null,
+                           val text: String? = null)
+
+    private fun saveFav(f: Fav) {
+        netExec.execute {
+            val msg = RemoteClient.favoriteAdd(this@MainActivity,
+                f.label, f.text, f.op, f.title, null)
+            runOnUiThread {
+                lastResult.text = msg ?: "Couldn't save favorite"
+                buildFavorites()
+            }
+        }
+    }
+
     private fun offerFavorite() {
         val lp = lastParsed
-        val input = EditText(this).apply {
-            hint = "Favorite label (or a phrase like \"play jazz\")"
-            lp?.title?.let { setText(it) }
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Save favorite")
-            .setView(input)
-            .setPositiveButton("Save") { _, _ ->
-                val label = input.text.toString().trim()
-                if (label.isEmpty()) return@setPositiveButton
-                netExec.execute {
-                    val msg = if (lp != null && label.equals(
-                            lp.title, ignoreCase = true))
-                        RemoteClient.favoriteAdd(this@MainActivity, label,
-                            null, lp.op, lp.title, null)
-                    else
-                        RemoteClient.favoriteAdd(this@MainActivity, label,
-                            label, null, null, null)
-                    runOnUiThread {
-                        lastResult.text = msg ?: "Couldn't save favorite"
-                        buildFavorites()
+        val lastTask = getSharedPreferences("last", MODE_PRIVATE)
+            .getString("task_text", null)
+        val choices = mutableListOf<Pair<String, () -> Unit>>()
+        lp?.let { p ->
+            choices.add("Last command" +
+                (p.title?.let { ": $it" } ?: "") to {
+                val input = EditText(this).apply {
+                    setText(p.title ?: p.op) }
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Favorite label")
+                    .setView(input)
+                    .setPositiveButton("Save") { _, _ ->
+                        val l = input.text.toString().trim()
+                        if (l.isNotEmpty()) saveFav(
+                            Fav(l, op = p.op, title = p.title))
                     }
+                    .setNegativeButton("Cancel", null).show()
+            })
+        }
+        lastTask?.let { t ->
+            choices.add("Last voice task: \"$t\"" to {
+                saveFav(Fav(t.take(60), text = t))
+            })
+        }
+        choices.add("Type a phrase…" to {
+            val input = EditText(this).apply {
+                hint = "e.g. \"play jazz on youtube\"" }
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("Phrase favorite")
+                .setView(input)
+                .setPositiveButton("Save") { _, _ ->
+                    val l = input.text.toString().trim()
+                    if (l.isNotEmpty()) saveFav(Fav(l, text = l))
                 }
-            }
+                .setNegativeButton("Cancel", null).show()
+        })
+        AlertDialog.Builder(this)
+            .setTitle("Save a favorite")
+            .setItems(choices.map { it.first }.toTypedArray()) { _, i ->
+                choices[i].second() }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
     /** Favorites row on the remote screen — tap replays (command when
-     *  op is stored, task-tier text otherwise); long-press removes. */
+     *  op is stored, task-tier text otherwise); long-press removes.
+     *  org.json optString returns the literal "null" for JSON null —
+     *  isNull is the check that matters. */
     private fun buildFavorites() {
         netExec.execute {
             val favs = RemoteClient.favorites(this@MainActivity)
@@ -685,9 +738,12 @@ class MainActivity : Activity() {
                         text = "★ " + f.optString("label")
                         textSize = 16f
                         setOnClickListener {
-                            val op = f.optString("op", "")
-                            val title = f.optString("title", "")
-                            val text = f.optString("text", "")
+                            val op = if (f.isNull("op")) ""
+                                else f.optString("op")
+                            val title = if (f.isNull("title")) ""
+                                else f.optString("title")
+                            val text = if (f.isNull("text")) ""
+                                else f.optString("text")
                             when {
                                 op.isNotEmpty() ->
                                     send(PhraseTable.Parsed(op,

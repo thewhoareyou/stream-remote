@@ -375,8 +375,15 @@ class VoiceActivity : Activity() {
                     RemoteClient.Reply.Offline -> getString(R.string.offline)
                 }
                 appendLog("→ $line · $engineTag")
-                if (reply is RemoteClient.Reply.Done)
+                if (reply is RemoteClient.Reply.Done) {
                     feedbackBtn.visibility = View.VISIBLE
+                    // a spoken task is favorite-able on the Remote tab
+                    if (reply.outcome.status == "ok")
+                        getSharedPreferences("last", MODE_PRIVATE).edit()
+                            .putString("task_text", text)
+                            .putString("task_host",
+                                zoneHost?.label ?: "").apply()
+                }
                 toIdle()
             }
         }

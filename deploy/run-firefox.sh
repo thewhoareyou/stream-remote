@@ -28,6 +28,10 @@ if [ -z "${XAUTHORITY:-}" ]; then
 fi
 export XAUTHORITY
 SR_DIR="${STREAM_REMOTE_DIR:-$HOME/stream-remote}"
+. "$SCRIPT_DIR/env-paths.sh"
+# Built artifacts (xpi) are per-user data, not checkout content — a
+# .deb install has no ~/stream-remote at all.
+DIST_DIR="$(sr_data_dir)/dist"
 # Firefox binary: overridable, else probe the common install locations
 # (distro package, ESR, snap) instead of assuming /usr/bin/firefox.
 FIREFOX_BIN="${FIREFOX_BIN:-}"
@@ -40,9 +44,10 @@ fi
 FIREFOX_BIN="${FIREFOX_BIN:-firefox}"
 
 # Repack the unsigned XPI from live firefox/ sources on every launch,
-# so install-addon.py always temp-loads the current extension.
-mkdir -p "$SR_DIR/dist"
-python3 - "$SCRIPT_DIR/../firefox" "$SR_DIR/dist" <<'PY'
+# so install-addon.py always temp-loads the current extension — unless
+# a Mozilla-signed build exists, which installs permanently instead.
+mkdir -p "$DIST_DIR"
+python3 - "$SCRIPT_DIR/../firefox" "$DIST_DIR" <<'PY'
 import os, sys, zipfile
 src, outdir = sys.argv[1], sys.argv[2]
 out = os.path.join(outdir, "stream-remote-unsigned.xpi")
@@ -53,7 +58,18 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
             z.write(p, os.path.relpath(p, src))
 PY
 
+# Prefer a signed build: signed xpi -> permanent install, unsigned ->
+# temp-load every launch (stable Firefox rejects sideloads otherwise).
+# Look in the data dir first, then a source checkout's dist/.
+SIGNED="$(ls -1 "$DIST_DIR"/signed/*.xpi "$SR_DIR"/dist/signed/*.xpi \
+    2>/dev/null | tail -1 || true)"
+if [ -n "$SIGNED" ]; then
+    XPI="$SIGNED"; PERM="--permanent"
+else
+    XPI="$DIST_DIR/stream-remote-unsigned.xpi"; PERM=""
+fi
+
 "$FIREFOX_BIN" -no-remote -marionette -profile "$PROFILE_DIR" "$@" &
 ff_pid=$!
-"$SCRIPT_DIR/install-addon.py" &
+"$SCRIPT_DIR/install-addon.py" "$XPI" $PERM &
 wait "$ff_pid"

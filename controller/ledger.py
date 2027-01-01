@@ -202,6 +202,7 @@ class Ledger:
                 " ADD COLUMN playback INTEGER NOT NULL DEFAULT 0")
         self._conn.commit()
         self._lock = threading.Lock()
+        self.sweep_pairing()   # stale invites/devices die at open
 
     def reserve(self, request_id: str, body: dict) -> str:
         """Atomically claim the id. Returns:
@@ -305,35 +306,46 @@ class Ledger:
             self._conn.commit()
             return cur.rowcount > 0
 
+    def _expire(self, invite_id: str) -> None:
+        """Terminal state — clears any staged credential with the row.
+        Caller holds the lock."""
+        self._conn.execute(
+            "UPDATE pair_invites SET state='expired', credential=NULL,"
+            " updated=? WHERE invite_id=?", (time.time(), invite_id))
+
     def redeem_invite(self, invite_id: str, device_label: str):
         """Phone side of the dance. open->pending (asks for approval);
-        pending->pending (still waiting); approved->consumed and the
-        one-shot credential rides the response. Everything else is an
-        explicit dead end."""
+        pending stays pending for the SAME device (a different device
+        presenting the invite is a conflict — the invite binds to the
+        phone that first redeemed); approved->consumed returns the
+        one-shot credential, and the deadline applies at collection
+        too. Everything else is an explicit dead end."""
         now = time.time()
+        dev = device_label[:80]
         with self._lock:
             row = self._conn.execute(
-                "SELECT state, credential, expires FROM pair_invites"
-                " WHERE invite_id=?", (invite_id,)).fetchone()
+                "SELECT state, device, credential, expires FROM"
+                " pair_invites WHERE invite_id=?", (invite_id,)).fetchone()
             if not row:
                 return ("unknown", None)
-            state, credential, expires = row
-            if state in ("open", "pending") and now > expires:
-                self._conn.execute(
-                    "UPDATE pair_invites SET state='expired', updated=?"
-                    " WHERE invite_id=?", (now, invite_id))
+            state, bound_dev, credential, expires = row
+            if state in ("open", "pending", "approved") and now > expires:
+                self._expire(invite_id)
                 self._conn.commit()
                 return ("expired", None)
             if state == "open":
                 cur = self._conn.execute(
                     "UPDATE pair_invites SET state='pending', device=?,"
                     " updated=? WHERE invite_id=? AND state='open'",
-                    (device_label[:80], now, invite_id))
+                    (dev, now, invite_id))
                 self._conn.commit()
                 return ("pending" if cur.rowcount else "expired", None)
             if state == "pending":
-                return ("pending", None)
+                # a second phone scanning the same code can't join the wait
+                return ("pending" if dev == bound_dev else "conflict", None)
             if state == "approved":
+                if dev != bound_dev:
+                    return ("conflict", None)
                 cur = self._conn.execute(
                     "UPDATE pair_invites SET state='consumed',"
                     " credential=NULL, updated=? WHERE invite_id=?"
@@ -349,23 +361,30 @@ class Ledger:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT invite_id, device, created, expires FROM"
-                " pair_invites WHERE state='pending' ORDER BY created"
-                ).fetchall()
+                " pair_invites WHERE state='pending' AND expires > ?"
+                " ORDER BY created", (now,)).fetchall()
             return [{"invite_id": i, "device": d, "created": c,
-                     "expires": e} for i, d, c, e in rows if e > now]
+                     "expires": e} for i, d, c, e in rows]
 
     def approve_invite(self, invite_id: str, device_id: str,
                        label: str, token: str, token_hash: str) -> bool:
         """Desktop confirms a pending invite: mint the device credential
-        and stash it on the invite row for the phone's next redeem poll.
-        Only a row still 'pending' can be approved — atomically."""
+        and stage it on the invite row for the phone's next poll —
+        which must arrive inside the SAME expiry window. Only a row
+        still 'pending' AND inside its deadline can be approved."""
         now = time.time()
         with self._lock:
             cur = self._conn.execute(
                 "UPDATE pair_invites SET state='approved', credential=?,"
-                " updated=? WHERE invite_id=? AND state='pending'",
-                (token, now, invite_id))
+                " updated=? WHERE invite_id=? AND state='pending'"
+                " AND expires > ?",
+                (token, now, invite_id, now))
             if not cur.rowcount:
+                # approve came too late — mark the deadline crossed
+                if self._conn.execute(
+                        "SELECT 1 FROM pair_invites WHERE invite_id=?"
+                        " AND state='pending'", (invite_id,)).fetchone():
+                    self._expire(invite_id)
                 self._conn.commit()
                 return False
             self._conn.execute(
@@ -374,6 +393,22 @@ class Ledger:
                 (device_id, label[:80] or "phone", token_hash, now))
             self._conn.commit()
             return True
+
+    def sweep_pairing(self, device_idle_s: float = 30 * 86400) -> dict:
+        """Retire dead rows: expired invites (dropping any staged raw
+        credential — it must not sit reusable) and device entries that
+        were never used and outlived a month."""
+        now = time.time()
+        with self._lock:
+            expired = self._conn.execute(
+                "UPDATE pair_invites SET state='expired', credential=NULL,"
+                " updated=? WHERE state IN ('open','pending','approved')"
+                " AND expires <= ?", (now, now)).rowcount
+            devs = self._conn.execute(
+                "DELETE FROM devices WHERE revoked=0 AND last_used IS NULL"
+                " AND created <= ?", (now - device_idle_s,)).rowcount
+            self._conn.commit()
+            return {"expired_invites": expired, "removed_devices": devs}
 
     def device_for_token_hash(self, token_hash: str):
         """Verifier lookup for auth — a revoked device is nobody."""

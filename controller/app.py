@@ -229,6 +229,10 @@ async def pair_redeem(req: Request):
     if state == "pending":
         return {"status": "ok", "code": "pending",
                 "message": "Approve on the computer to finish pairing."}
+    if state == "conflict":
+        return _err(409, "rejected", "invite_in_use",
+                    "That code is already being used by another device —"
+                    " ask for a new one.")
     code = {"expired": "invite_expired", "cancelled": "invite_cancelled",
             "consumed": "invite_consumed"}.get(state, "unknown_invite")
     return _err(410, "rejected", code,

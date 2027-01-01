@@ -5,8 +5,92 @@
 import SwiftUI
 import AppKit
 import CoreImage.CIFilterBuiltins
+import CryptoKit
 
-let CTRL = "http://127.0.0.1:8787"
+// One source of truth for local transport — same resolution as
+// deploy/env-paths.sh: https when the env file configures TLS (a TLS
+// listener rejects plain HTTP and the controller reads as offline).
+let envFile: String? = {
+    let xdg = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".config/stream-remote/controller.env").path
+    for c in [xdg,
+              FileManager.default.homeDirectoryForCurrentUser
+                  .appendingPathComponent(
+                      "stream-remote/deploy/macos/controller.env").path] {
+        if FileManager.default.fileExists(atPath: c) { return c }
+    }
+    return nil
+}()
+
+let envVars: [String: String] = {
+    guard let envFile, let raw = try? String(contentsOfFile: envFile)
+    else { return [:] }
+    var out: [String: String] = [:]
+    for line in raw.split(separator: "\n") {
+        let s = line.trimmingCharacters(in: .whitespaces)
+        guard !s.isEmpty, !s.hasPrefix("#"),
+              let eq = s.firstIndex(of: "=") else { continue }
+        out[String(s[..<eq])] = String(s[s.index(after: eq)...])
+    }
+    return out
+}()
+
+let TLS_CERT = envVars["STREAM_REMOTE_TLS_CERT"] ?? ""
+let CTRL = (TLS_CERT.isEmpty
+            ? "http" : "https") + "://127.0.0.1:" +
+           (envVars["STREAM_REMOTE_PORT"] ?? "8787")
+
+/// sha256 of a PEM file's DER body — compare to the leaf a TLS
+/// handshake presents: pinning, not trust-all.
+func pemFingerprint(_ path: String) -> String? {
+    guard let pem = try? String(contentsOfFile: path),
+          let b64 = pem.components(separatedBy: "-----")
+              .dropFirst().first?
+              .replacingOccurrences(of: "CERTIFICATE", with: "")
+              .replacingOccurrences(of: "\n", with: "")
+              .trimmingCharacters(in: .whitespacesAndNewlines),
+          let der = Data(base64Encoded: b64) else { return nil }
+    return SHA256.hash(data: der)
+        .map { String(format: "%02X", $0) }.joined(separator: ":")
+}
+
+/// Accepts ONLY the cert the env file configured — the same pin the
+/// phone gets, applied to the loopback channel too.
+final class PinnedDelegate: NSObject, URLSessionDelegate {
+    let pin: String
+    init(pin: String) { self.pin = pin }
+    func urlSession(_ session: URLSession,
+                    didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping
+                    (URLSession.AuthChallengeDisposition,
+                     URLCredential?) -> Void) {
+        guard challenge.protectionSpace.authenticationMethod
+                == NSURLAuthenticationMethodServerTrust,
+              let trust = challenge.protectionSpace.serverTrust,
+              let chain = SecTrustCopyCertificateChain(trust)
+                  as? [SecCertificate],
+              let leaf = chain.first else {
+            completionHandler(.cancelAuthenticationChallenge, nil); return
+        }
+        let fp = SHA256.hash(data: SecCertificateCopyData(leaf) as Data)
+            .map { String(format: "%02X", $0) }.joined(separator: ":")
+        if fp.caseInsensitiveCompare(pin) == .orderedSame {
+            completionHandler(.useCredential,
+                              URLCredential(trust: trust))
+        } else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+        }
+    }
+}
+
+let session: URLSession = {
+    if !TLS_CERT.isEmpty, let fp = pemFingerprint(TLS_CERT) {
+        return URLSession(configuration: .default,
+                          delegate: PinnedDelegate(pin: fp),
+                          delegateQueue: nil)
+    }
+    return URLSession.shared
+}()
 
 func call(_ method: String, _ path: String,
           _ body: [String: String]? = nil) async -> [String: Any]? {
@@ -17,7 +101,7 @@ func call(_ method: String, _ path: String,
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         req.setValue("application/json", forHTTPHeaderField: "content-type")
     }
-    guard let (data, _) = try? await URLSession.shared.data(for: req),
+    guard let (data, _) = try? await session.data(for: req),
           let obj = try? JSONSerialization.jsonObject(with: data)
                 as? [String: Any]
     else { return nil }
@@ -61,25 +145,14 @@ func lanIP() -> String {
 }
 
 func tlsFingerprint() -> String {
-    for dir in [
-        NSHomeDirectory() + "/.local/share/stream-remote/tls",
-        Bundle.main.bundlePath + "/../../tls"] {
-        let cert = dir + "/cert.pem"
-        if FileManager.default.fileExists(atPath: cert) {
-            let p = Process(), o = Pipe()
-            p.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
-            p.arguments = ["x509", "-in", cert, "-noout",
-                           "-fingerprint", "-sha256"]
-            p.standardOutput = o
-            try? p.run(); p.waitUntilExit()
-            let s = String(data: o.fileHandleForReading.readDataToEndOfFile(),
-                           encoding: .utf8) ?? ""
-            return s.components(separatedBy: "=").last?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .replacingOccurrences(of: ":", with: "") ?? ""
-        }
-    }
-    return ""
+    // the env file knows the cert — the phone pins exactly what the
+    // controller serves
+    let cert = TLS_CERT.isEmpty
+        ? NSHomeDirectory() + "/.local/share/stream-remote/tls/cert.pem"
+        : TLS_CERT
+    guard FileManager.default.fileExists(atPath: cert),
+          let fp = pemFingerprint(cert) else { return "" }
+    return fp.replacingOccurrences(of: ":", with: "")
 }
 
 @MainActor
@@ -94,9 +167,13 @@ final class Model: ObservableObject {
     func refresh() async {
         if let s = await call("GET", "/v1/state") {
             let caps = s["capabilities"] as? [String: Any] ?? [:]
-            let br = caps["browser_connected"] as? Bool ?? false
-            statusLine = "controller: \(s["status"] ?? "?")" +
-                " — \(br ? "helper connected" : "no helper")"
+            // browser_connected describes the Linux Firefox bridge —
+            // a Mac host is 'agent': apps/sites via helper + scripts.
+            let mode = (caps["media_ops"] as? Bool ?? false)
+                ? ((caps["browser_connected"] as? Bool ?? false)
+                   ? "Firefox connected" : "Firefox not connected")
+                : "agent host"
+            statusLine = "controller: \(s["status"] ?? "?") — \(mode)"
         } else {
             statusLine = "controller: offline"
         }

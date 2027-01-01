@@ -16,6 +16,14 @@ command -v swiftc >/dev/null || {
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
+# Bundle the actuation helper when it's already built — the app isn't
+# standalone without it (grants + launches go through the helper).
+HELPER="$HERE/../bin/streamremote-helper"
+if [ -x "$HELPER" ]; then
+    cp "$HELPER" "$APP/Contents/Resources/streamremote-helper"
+    echo "bundled helper -> Contents/Resources"
+fi
+
 swiftc -O -parse-as-library \
     -target arm64-apple-macosx13.0 \
     -framework SwiftUI -framework AppKit -framework CoreImage \

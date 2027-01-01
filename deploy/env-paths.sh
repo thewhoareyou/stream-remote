@@ -39,3 +39,28 @@ sr_tls_dir() {
         echo "$(sr_data_dir)/tls"
     fi
 }
+
+# ---- local controller transport (ONE source of truth) ----
+# The LAN install serves HTTPS on 8787 (STREAM_REMOTE_TLS_*), the
+# tailscale-fronted install serves plain HTTP on loopback. Desktop
+# tools must speak whichever the env file configures or a live
+# controller reads as offline.
+sr_ctrl_base() {            # -> http(s)://127.0.0.1:8787
+    local env; env="$(sr_env_file "$1")"
+    [ -f "$env" ] && . "$env" 2>/dev/null || true
+    if [ -n "${STREAM_REMOTE_TLS_CERT:-}" ]; then
+        echo "https://127.0.0.1:${STREAM_REMOTE_PORT:-8787}"
+    else
+        echo "http://127.0.0.1:${STREAM_REMOTE_PORT:-8787}"
+    fi
+}
+
+# CA bundle path for the self-signed cert — verify it, don't skip it.
+sr_ctrl_cacert() {
+    local env; env="$(sr_env_file "$1")"
+    [ -f "$env" ] && . "$env" 2>/dev/null || true
+    if [ -n "${STREAM_REMOTE_TLS_CERT:-}" ] && \
+       [ -f "${STREAM_REMOTE_TLS_CERT:-}" ]; then
+        echo "$STREAM_REMOTE_TLS_CERT"
+    fi
+}

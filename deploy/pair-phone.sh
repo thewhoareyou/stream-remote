@@ -27,14 +27,17 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-CTRL="http://127.0.0.1:8787"
+CTRL="$(sr_ctrl_base "$REPO")"
+CACERT="$(sr_ctrl_cacert "$REPO")"
+CA_ARGS=(); [ -n "$CACERT" ] && CA_ARGS=(--cacert "$CACERT")
 _json() { # _json <curl-args...> — 2xx or die with the body
     local out rc
-    out="$(curl -sS -m 8 -o /tmp/sr-pair-$$.json -w '%{http_code}' "$@" || true)"
+    out="$(curl -sS -m 8 "${CA_ARGS[@]:+${CA_ARGS[@]}}" \
+        -o /tmp/sr-pair-$$.json -w '%{http_code}' "$@" || true)"
     cat /tmp/sr-pair-$$.json; rm -f /tmp/sr-pair-$$.json
     [ "${out:0:1}" = "2" ] && return 0 || return 1
 }
-_field() { python3 -c 'import json,sys;print(json.load(sys.stdin).get(sys.argv[1],""))' "$2"; }
+_field() { python3 -c 'import json,sys;print(json.load(sys.stdin).get(sys.argv[1],""))' "$1"; }
 
 [ -f "$TLS_DIR/cert.pem" ] || {
     echo "no TLS cert — run deploy/tls.sh first (the phone needs an" >&2
@@ -72,33 +75,48 @@ echo "Endpoint: $ENDPOINT"
 echo "Fingerprint: $FP"
 echo
 
-cleanup() { curl -sS -m 5 -X POST "$CTRL/v1/pair/cancel" \
+cleanup() { curl -sS -m 5 "${CA_ARGS[@]:+${CA_ARGS[@]}}" \
+    -X POST "$CTRL/v1/pair/cancel" \
     -H 'content-type: application/json' \
     -d "{\"invite\":\"$INVITE\"}" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
 echo "Waiting for the phone to redeem..."
-while true; do
+DEADLINE=$(( $(date +%s) + ${EXPIRES:-120} ))
+while [ "$(date +%s)" -lt "$DEADLINE" ]; do
     P="$(_json "$CTRL/v1/pair/pending")" || { echo "controller lost"; exit 1; }
     ROW="$(printf '%s' "$P" | python3 -c 'import json,sys
 pend=json.load(sys.stdin).get("pending",[])
 row=[r for r in pend if r["invite_id"]==sys.argv[1]]
 print(json.dumps(row[0]) if row else "")' "$INVITE")"
     [ -n "$ROW" ] && break
-    # still 'open' — nobody redeemed yet; the invite may have expired
     sleep 1
 done
+if [ -z "${ROW:-}" ]; then
+    echo "invite expired before the phone redeemed — run again for a new code"
+    exit 1
+fi
 DEVICE="$(printf '%s' "$ROW" | _field device)"
 echo
 echo "Phone asks to pair: ${DEVICE:-unknown device}"
 if [ "$APPROVE" = 1 ]; then
     read -rp "Approve? [y/N] " ANS
     if [ "$ANS" = "y" ] || [ "$ANS" = "Y" ]; then
-        curl -sS -X POST "$CTRL/v1/pair/approve" \
+        OK="$(curl -sS -m 8 "${CA_ARGS[@]:+${CA_ARGS[@]}}" \
+            -o /tmp/sr-pair-$$.json -w '%{http_code}' \
+            -X POST "$CTRL/v1/pair/approve" \
             -H 'content-type: application/json' \
-            -d "{\"invite\":\"$INVITE\",\"label\":\"${DEVICE:-phone}\"}"
-        echo; echo "approved — the phone saves its own credential now."
-        trap - EXIT
+            -d "{\"invite\":\"$INVITE\",\"label\":\"${DEVICE:-phone}\"}" || true)"
+        if [ "$OK" = "200" ]; then
+            printf '%s\n' "$(python3 -c 'import json,sys;print(json.load(sys.stdin).get("message","approved"))' < /tmp/sr-pair-$$.json)"
+            echo "the phone saves its own credential now."
+            trap - EXIT
+        else
+            echo "approve failed (HTTP $OK):"
+            cat /tmp/sr-pair-$$.json; echo
+            exit 1
+        fi
+        rm -f /tmp/sr-pair-$$.json
     else
         echo "denied — invite cancelled."; exit 1
     fi

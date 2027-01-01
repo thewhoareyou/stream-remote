@@ -12,6 +12,8 @@
 # revocable via POST /v1/devices/revoke.
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
+. "$REPO/deploy/env-paths.sh"
+TLS_DIR="$(sr_tls_dir "$REPO")"
 ENDPOINT="" LABEL="" TTL="" APPROVE=1
 for a in "$@"; do
     case "$a" in --no-approve) APPROVE=0 ;; esac
@@ -34,13 +36,13 @@ _json() { # _json <curl-args...> — 2xx or die with the body
 }
 _field() { python3 -c 'import json,sys;print(json.load(sys.stdin).get(sys.argv[1],""))' "$2"; }
 
-[ -f "$REPO/deploy/tls/cert.pem" ] || {
+[ -f "$TLS_DIR/cert.pem" ] || {
     echo "no TLS cert — run deploy/tls.sh first (the phone needs an" >&2
     echo "https endpoint; LAN pairing relies on the cert fingerprint)" >&2
     exit 1
 }
 
-FP="$(openssl x509 -in "$REPO/deploy/tls/cert.pem" -noout -fingerprint -sha256 | sed 's/.*=//' | tr -d ':')"
+FP="$(openssl x509 -in "$TLS_DIR/cert.pem" -noout -fingerprint -sha256 | sed 's/.*=//' | tr -d ':')"
 if [ -z "$ENDPOINT" ]; then
     # first SAN'd LAN IP the cert covers — the URL the phone can reach
     IP="$(command -v ip >/dev/null && ip -4 -o addr show scope global \

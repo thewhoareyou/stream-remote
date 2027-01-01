@@ -379,6 +379,57 @@ object RemoteClient {
         }
     }
 
+    /** Quick-launch favorites — stored host-side so every paired phone
+     *  sees the same buttons. POST is fire-and-forget; the list call
+     *  returns the raw favorites array or null when unreachable. */
+    fun favorites(ctx: Context, host: PairingStore.Host? = null): JSONObject? {
+        return try {
+            val c = conn(ctx, "/v1/favorites", host)
+            if (c.responseCode != 200) return null
+            JSONObject(c.inputStream.readBytes().toString(Charsets.UTF_8))
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    fun favoriteAdd(ctx: Context, label: String, text: String?,
+                    op: String?, title: String?, service: String?,
+                    host: PairingStore.Host? = null): String? {
+        return try {
+            val c = conn(ctx, "/v1/favorites", host).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            c.outputStream.use {
+                it.write(JSONObject().apply {
+                    put("label", label.take(80))
+                    text?.let { put("text", it.take(300)) }
+                    op?.let { put("op", it) }
+                    title?.let { put("title", it.take(200)) }
+                    service?.let { put("service", it) }
+                }.toString().toByteArray())
+            }
+            if (c.responseCode != 200) return null
+            JSONObject(c.inputStream.readBytes().toString(Charsets.UTF_8))
+                .optString("message").ifEmpty { null }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    fun favoriteRemove(ctx: Context, favId: String,
+                       host: PairingStore.Host? = null): Boolean {
+        return try {
+            val c = conn(ctx, "/v1/favorites/$favId", host).apply {
+                requestMethod = "DELETE"
+            }
+            c.responseCode == 200
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     /** Live progress line from the running task agent; null when idle. */
     fun taskProgress(ctx: Context, host: PairingStore.Host? = null): String? {
         return try {

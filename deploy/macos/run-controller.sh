@@ -3,7 +3,8 @@
 # execs uvicorn on loopback. Tailscale Serve terminates HTTPS in front.
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
-set -a; . "$REPO/deploy/macos/controller.env"; set +a
+. "$REPO/deploy/env-paths.sh"
+set -a; . "$(sr_env_file "$REPO")"; set +a
 cd "$REPO/controller"
 TLS_ARGS=()
 if [ -n "${STREAM_REMOTE_TLS_CERT:-}" ] && [ -n "${STREAM_REMOTE_TLS_KEY:-}" ]; then

@@ -36,7 +36,15 @@ SOCK = os.environ.get(
                  f"stream-remote-{os.getuid()}", "bridge.sock"))
 MARKER = os.environ["STREAM_REMOTE_SESSION"]
 TOKEN_HASH = os.environ["STREAM_REMOTE_TOKEN_HASH"]
-LEDGER_PATH = os.environ.get("STREAM_REMOTE_LEDGER", "./requests.db")
+# Ledger lives in per-user data dir by default — a packaged install
+# (read-only /opt) can't keep state next to the code, and each login
+# user gets their own pairings/history.
+_DATA_DIR = os.path.join(
+    os.environ.get("XDG_DATA_HOME",
+                   os.path.expanduser("~/.local/share")), "stream-remote")
+LEDGER_PATH = os.environ.get(
+    "STREAM_REMOTE_LEDGER", os.path.join(_DATA_DIR, "requests.db"))
+os.makedirs(os.path.dirname(os.path.abspath(LEDGER_PATH)), exist_ok=True)
 CATALOG_PATH = os.environ.get(
     "STREAM_REMOTE_CATALOG",
     os.path.join(os.path.dirname(__file__), "..", "contracts", "catalog.json"))
@@ -118,9 +126,24 @@ def _loopback(req: Request) -> bool:
     """Invite lifecycle + device approval are desktop-side operations —
     the helper/script runs on this machine. The phone-facing half
     (/v1/pair/redeem) deliberately isn't gated: it presents the invite
-    itself as proof."""
+    itself as proof.
+
+    Behind `tailscale serve` EVERY request arrives from 127.0.0.1 — so
+    a request carrying a Tailscale-User-Login identity (injected by the
+    proxy) is proxied, not local, and never gets desktop trust. A local
+    process can't gain anything by adding the header: it would only
+    disqualify itself."""
     client = req.client.host if req.client else ""
-    return client in ("127.0.0.1", "::1", "localhost")
+    if client not in ("127.0.0.1", "::1", "localhost"):
+        return False
+    return not req.headers.get("tailscale-user-login")
+
+
+def _authed_or_loopback(req: Request, login):
+    """The setup UI (GTK app / menubar) runs on this machine with no
+    token — same trust level as the pair-approval endpoints. Remote
+    callers still need a credential."""
+    return login or _loopback(req)
 
 
 @app.middleware("http")
@@ -134,8 +157,8 @@ async def limits(req: Request, call_next):
 
 
 @app.get("/v1/state")
-async def state(login=Depends(auth)):
-    if not login:
+async def state(req: Request, login=Depends(auth)):
+    if not _authed_or_loopback(req, login):
         return _err(401, "rejected", "unauthorized", "No valid identity.")
     media = _media_capable()
     return {
@@ -258,8 +281,8 @@ async def pair_cancel(req: Request):
 
 
 @app.get("/v1/devices")
-async def devices(login=Depends(auth)):
-    if not login:
+async def devices(req: Request, login=Depends(auth)):
+    if not _authed_or_loopback(req, login):
         return _err(401, "rejected", "unauthorized", "No valid identity.")
     return {"status": "ok",
             "devices": [d for d in ledger.devices_list()
@@ -268,7 +291,7 @@ async def devices(login=Depends(auth)):
 
 @app.post("/v1/devices/revoke")
 async def device_revoke(req: Request, login=Depends(auth)):
-    if not login:
+    if not _authed_or_loopback(req, login):
         return _err(401, "rejected", "unauthorized", "No valid identity.")
     try:
         body = await req.json()
@@ -279,6 +302,48 @@ async def device_revoke(req: Request, login=Depends(auth)):
         return _err(404, "rejected", "unknown_device",
                     "No paired device with that id.")
     return {"status": "ok", "message": "Device revoked."}
+
+
+# ---------- favorites — quick-launch phrases/tasks per host ----------
+
+@app.get("/v1/favorites")
+async def favorites(req: Request, login=Depends(auth)):
+    if not _authed_or_loopback(req, login):
+        return _err(401, "rejected", "unauthorized", "No valid identity.")
+    return {"status": "ok", "favorites": ledger.favorites_list()}
+
+
+@app.post("/v1/favorites")
+async def favorite_add(req: Request, login=Depends(auth)):
+    if not login:
+        return _err(401, "rejected", "unauthorized", "No valid identity.")
+    try:
+        body = await req.json()
+    except Exception:
+        return _err(422, "rejected", "bad_json", "Body must be JSON.")
+    label = str(body.get("label", "")).strip()
+    text = str(body.get("text", "")).strip()
+    op = str(body.get("op", "")).strip()
+    if not label or not (text or op):
+        return _err(422, "rejected", "needs_content",
+                    "A favorite needs a label plus a phrase or command.")
+    fav_id = secrets.token_urlsafe(8)
+    ledger.favorite_add(fav_id, label, text, op,
+                        str(body.get("title", "")),
+                        str(body.get("service", "")))
+    return {"status": "ok", "fav_id": fav_id,
+            "message": f"Saved '{label}'."}
+
+
+@app.delete("/v1/favorites/{fav_id}")
+async def favorite_remove(fav_id: str, req: Request,
+                          login=Depends(auth)):
+    if not _authed_or_loopback(req, login):
+        return _err(401, "rejected", "unauthorized", "No valid identity.")
+    if not ledger.favorite_remove(fav_id):
+        return _err(404, "rejected", "unknown_favorite",
+                    "No favorite with that id.")
+    return {"status": "ok"}
 
 
 def _resolve_title(spoken: str):

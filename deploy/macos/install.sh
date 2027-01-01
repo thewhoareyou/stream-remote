@@ -17,17 +17,23 @@ command -v swiftc >/dev/null || {
     echo "    xcode-select --install" >&2
     exit 1; }
 
+. "$REPO/deploy/env-paths.sh"
+ENV_FILE="$(sr_env_file "$REPO")"
+DATA_DIR="$(sr_data_dir)"
+
 echo "== controller env =="
 FRESH_ENV=0
-if [ ! -f "$REPO/deploy/macos/controller.env" ]; then
-    sed "s|__STREAM_REMOTE_ROOT__|$REPO|g" \
+if [ ! -f "$ENV_FILE" ]; then
+    mkdir -p "$(dirname "$ENV_FILE")" "$DATA_DIR"
+    sed -e "s|__STREAM_REMOTE_ROOT__|$REPO|g" \
+        -e "s|__DATA_DIR__|$DATA_DIR|g" \
         "$REPO/deploy/macos/controller.env.example" \
-        > "$REPO/deploy/macos/controller.env"
-    chmod 600 "$REPO/deploy/macos/controller.env"
+        > "$ENV_FILE"
+    chmod 600 "$ENV_FILE"
     FRESH_ENV=1
-    echo "wrote $REPO/deploy/macos/controller.env"
+    echo "wrote $ENV_FILE"
 else
-    echo "controller.env already exists — leaving it"
+    echo "controller.env already exists — leaving it ($ENV_FILE)"
 fi
 
 echo "== python venv deps =="
@@ -54,17 +60,17 @@ echo "== actuation helper =="
 "$REPO/deploy/macos/install-helper.sh"
 
 echo "== pairing token =="
-"$REPO/deploy/pairing.sh" --macos || true
+"$REPO/deploy/pairing.sh" || true
 
 echo "== LAN TLS (no-tailscale path) =="
 if [ "$FRESH_ENV" = 1 ]; then
-    "$REPO/deploy/tls.sh" --install-env "$REPO/deploy/macos/controller.env"
+    "$REPO/deploy/tls.sh" --install-env "$ENV_FILE"
 else
     "$REPO/deploy/tls.sh" --show || true
 fi
 
 TLS_ON=0
-grep -q '^STREAM_REMOTE_TLS_CERT=.\+' "$REPO/deploy/macos/controller.env" \
+grep -q '^STREAM_REMOTE_TLS_CERT=.\+' "$ENV_FILE" \
     2>/dev/null && TLS_ON=1
 
 cat <<NEXT
@@ -87,7 +93,7 @@ else
    - Via tailscale (pick a free port):
        tailscale serve --bg --https=8999 http://127.0.0.1:8787
    - Direct LAN HTTPS instead: deploy/tls.sh --install-env \
-       deploy/macos/controller.env, then restart the controller
+       <controller.env path shown above>, then restart the controller
 NEXT
 fi
 cat <<'NEXT'

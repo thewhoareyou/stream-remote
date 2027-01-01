@@ -66,19 +66,25 @@ if [ "$ROLE" = bridge ]; then
     echo "profile dir: $PROFILE_DIR"
 fi
 
+. "$REPO/deploy/env-paths.sh"
+ENV_FILE="$(sr_env_file "$REPO")"
+DATA_DIR="$(sr_data_dir)"
+
 echo "== controller env =="
 FRESH_ENV=0
-if [ ! -f "$REPO/deploy/controller.env" ]; then
+if [ ! -f "$ENV_FILE" ]; then
+    mkdir -p "$(dirname "$ENV_FILE")" "$DATA_DIR"
     sed -e "s|__STREAM_REMOTE_ROOT__|$REPO|g" \
         -e "s|__RUNTIME_DIR__|$RUNTIME_DIR|g" \
+        -e "s|__DATA_DIR__|$DATA_DIR|g" \
         "$REPO/deploy/controller.env.example" \
-        > "$REPO/deploy/controller.env"
-    echo "STREAM_REMOTE_PERSONALITY=$ROLE" >> "$REPO/deploy/controller.env"
-    chmod 600 "$REPO/deploy/controller.env"
+        > "$ENV_FILE"
+    echo "STREAM_REMOTE_PERSONALITY=$ROLE" >> "$ENV_FILE"
+    chmod 600 "$ENV_FILE"
     FRESH_ENV=1
-    echo "wrote $REPO/deploy/controller.env"
+    echo "wrote $ENV_FILE"
 else
-    echo "controller.env already exists — leaving it"
+    echo "controller.env already exists — leaving it ($ENV_FILE)"
 fi
 
 echo "== python venv deps =="
@@ -104,17 +110,17 @@ if [ "$ROLE" = bridge ]; then
 fi
 
 echo "== pairing token =="
-"$REPO/deploy/pairing.sh" --linux || true
+"$REPO/deploy/pairing.sh" || true
 
 echo "== LAN TLS (no-tailscale path) =="
 if [ "$FRESH_ENV" = 1 ]; then
-    "$REPO/deploy/tls.sh" --install-env "$REPO/deploy/controller.env"
+    "$REPO/deploy/tls.sh" --install-env "$ENV_FILE"
 else
     "$REPO/deploy/tls.sh" --show || true
 fi
 
 TLS_ON=0
-grep -q '^STREAM_REMOTE_TLS_CERT=.\+' "$REPO/deploy/controller.env" \
+grep -q '^STREAM_REMOTE_TLS_CERT=.\+' "$ENV_FILE" \
     2>/dev/null && TLS_ON=1
 
 cat <<NEXT

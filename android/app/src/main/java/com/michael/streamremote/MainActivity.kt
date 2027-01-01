@@ -102,6 +102,8 @@ class MainActivity : Activity() {
             showLock()
         }
         findViewById<Button>(R.id.btn_unlock).setOnClickListener { tryUnlock() }
+        findViewById<Button>(R.id.btn_fav).setOnClickListener {
+            offerFavorite() }
         findViewById<Button>(R.id.btn_strictlocal).setOnClickListener {
             val on = !SpeechHelper.strictLocal(this)
             SpeechHelper.setStrictLocal(this, on)
@@ -383,6 +385,7 @@ class MainActivity : Activity() {
                     lastResult.text = "Firefox disconnected — open the " +
                         "managed Firefox window"
             }
+            buildFavorites()
         }
     }
 
@@ -610,18 +613,112 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private var lastParsed: PhraseTable.Parsed? = null
+
     private fun send(p: PhraseTable.Parsed) {
         lastResult.text = "Sending…"
         executor.execute {
             val reply = RemoteClient.command(this, p)
             runOnUiThread {
                 lastResult.text = when (reply) {
-                    is RemoteClient.Reply.Done ->
+                    is RemoteClient.Reply.Done -> {
+                        if (reply.outcome.status == "ok") lastParsed = p
                         reply.outcome.message.ifEmpty {
                             "${reply.outcome.status}: ${reply.outcome.code}" }
+                    }
                     is RemoteClient.Reply.AuthFailed ->
                         "Pairing rejected — re-pair on the host"
                     RemoteClient.Reply.Offline -> getString(R.string.offline)
+                }
+            }
+        }
+    }
+
+    // ---------- favorites ----------
+
+    /** "Save last as favorite" — keeps the last successful command, or
+     *  a typed phrase that replays through the task tier. Favorites
+     *  live on the host so every paired phone sees them. */
+    private fun offerFavorite() {
+        val lp = lastParsed
+        val input = EditText(this).apply {
+            hint = "Favorite label (or a phrase like \"play jazz\")"
+            lp?.title?.let { setText(it) }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Save favorite")
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                val label = input.text.toString().trim()
+                if (label.isEmpty()) return@setPositiveButton
+                netExec.execute {
+                    val msg = if (lp != null && label.equals(
+                            lp.title, ignoreCase = true))
+                        RemoteClient.favoriteAdd(this@MainActivity, label,
+                            null, lp.op, lp.title, null)
+                    else
+                        RemoteClient.favoriteAdd(this@MainActivity, label,
+                            label, null, null, null)
+                    runOnUiThread {
+                        lastResult.text = msg ?: "Couldn't save favorite"
+                        buildFavorites()
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** Favorites row on the remote screen — tap replays (command when
+     *  op is stored, task-tier text otherwise); long-press removes. */
+    private fun buildFavorites() {
+        netExec.execute {
+            val favs = RemoteClient.favorites(this@MainActivity)
+                ?.optJSONArray("favorites") ?: return@execute
+            val list = (0 until favs.length()).map { favs.getJSONObject(it) }
+            runOnUiThread {
+                val box = findViewById<android.widget.LinearLayout>(
+                    R.id.favs_list)
+                box.removeAllViews()
+                list.forEach { f ->
+                    box.addView(Button(this@MainActivity).apply {
+                        text = "★ " + f.optString("label")
+                        textSize = 16f
+                        setOnClickListener {
+                            val op = f.optString("op", "")
+                            val title = f.optString("title", "")
+                            val text = f.optString("text", "")
+                            when {
+                                op.isNotEmpty() ->
+                                    send(PhraseTable.Parsed(op,
+                                        title = title.ifEmpty { null }))
+                                text.isNotEmpty() -> {
+                                    lastResult.text = "Sending…"
+                                    executor.execute {
+                                        val r = RemoteClient.task(
+                                            this@MainActivity, text)
+                                        runOnUiThread {
+                                            lastResult.text =
+                                                when (r) {
+                                                    is RemoteClient.Reply.Done ->
+                                                        r.outcome.message
+                                                    else -> getString(R.string.offline)
+                                                }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        setOnLongClickListener {
+                            netExec.execute {
+                                RemoteClient.favoriteRemove(
+                                    this@MainActivity,
+                                    f.optString("fav_id"))
+                                runOnUiThread { buildFavorites() }
+                            }
+                            true
+                        }
+                    })
                 }
             }
         }

@@ -71,6 +71,18 @@ CREATE TABLE IF NOT EXISTS devices (
     created    REAL NOT NULL,
     last_used  REAL
 );
+-- Quick-launch favorites: the phone marks a phrase/task worth keeping
+-- and it renders as its own button. `text` is the raw utterance for
+-- task-tier replay; op/title/service carry the resolved command form.
+CREATE TABLE IF NOT EXISTS favorites (
+    fav_id    TEXT PRIMARY KEY,
+    label     TEXT NOT NULL,
+    text      TEXT,
+    op        TEXT,
+    title     TEXT,
+    service   TEXT,
+    created   REAL NOT NULL
+);
 """
 
 _BUCKET_S = 900  # 15-minute activity buckets
@@ -392,6 +404,35 @@ class Ledger:
             cur = self._conn.execute(
                 "UPDATE devices SET revoked=1 WHERE device_id=?",
                 (device_id,))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    # ---------- favorites (quick-launch phrases/tasks) ----------
+
+    def favorites_list(self) -> list:
+        with self._lock:
+            return [{"fav_id": f, "label": l, "text": t, "op": o,
+                     "title": ti, "service": s, "created": c}
+                    for f, l, t, o, ti, s, c in self._conn.execute(
+                        "SELECT fav_id, label, text, op, title, service,"
+                        " created FROM favorites ORDER BY created").fetchall()]
+
+    def favorite_add(self, fav_id: str, label: str, text: str,
+                     op: str, title: str, service: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO favorites"
+                " (fav_id, label, text, op, title, service, created)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (fav_id, label[:80], (text or "")[:300] or None,
+                 op or None, (title or "")[:200] or None,
+                 service or None, time.time()))
+            self._conn.commit()
+
+    def favorite_remove(self, fav_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM favorites WHERE fav_id=?", (fav_id,))
             self._conn.commit()
             return cur.rowcount > 0
 

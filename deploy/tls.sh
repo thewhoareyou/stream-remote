@@ -14,7 +14,8 @@
 #                            https+insecure://127.0.0.1:8787)
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-TLS_DIR="$REPO/deploy/tls"
+. "$REPO/deploy/env-paths.sh"
+TLS_DIR="$(sr_tls_dir "$REPO")"
 CERT="$TLS_DIR/cert.pem"
 KEY="$TLS_DIR/key.pem"
 

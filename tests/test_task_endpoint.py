@@ -162,6 +162,14 @@ class TestPairing(unittest.TestCase):
         def __init__(self, host):
             self.host = host
 
+    def setUp(self):
+        # The test db file persists in tmpdir across RUNS — wipe the
+        # pairing tables or a stale 'phone A' from a previous run wins
+        # ORDER BY created lookups.
+        for t in ("pair_invites", "devices"):
+            app.ledger._conn.execute(f"DELETE FROM {t}")
+        app.ledger._conn.commit()
+
     def _req(self, body=None, loopback=True, token=""):
         r = Req(body or {})
         r.headers = ({"authorization": f"Bearer {token}"}
@@ -270,7 +278,8 @@ class TestPairing(unittest.TestCase):
         token_b = asyncio.run(app.pair_redeem(self._req(
             {"invite": invite2, "device": "phone B"})))["token"]
         # revoke A via its own credential — B and the bearer still auth
-        devs = asyncio.run(app.devices(login="tester"))["devices"]
+        devs = asyncio.run(app.devices(
+            self._req(), login="tester"))["devices"]
         a_id = next(d["device_id"] for d in devs
                     if d["label"] == "phone A")
         asyncio.run(app.device_revoke(
@@ -291,6 +300,68 @@ class TestPairing(unittest.TestCase):
         res = asyncio.run(app.pair_approve(self._req(
             {"invite": invite}, loopback=False)))
         self.assertEqual(res.status_code, 403)
+
+    def test_loopback_does_not_cover_proxied_requests(self):
+        # Behind tailscale serve every request arrives from 127.0.0.1 —
+        # the injected identity header is how a proxied caller is told
+        # apart from a local process.
+        invite, _ = self._invite()
+        r = self._req({"invite": invite})
+        r.headers["tailscale-user-login"] = "someone@tailnet"
+        r.client = self._Client("127.0.0.1")
+        res = asyncio.run(app.pair_approve(r))
+        self.assertEqual(res.status_code, 403)
+
+
+@unittest.skipIf(app is None, "fastapi not importable here")
+class TestFavorites(unittest.TestCase):
+    """Host-side favorites: add via a device/bearer credential, list +
+    delete work loopback (the desktop UI) or authed (the phone)."""
+
+    def _req(self, body=None, loopback=True, token=""):
+        r = Req(body or {})
+        r.headers = ({"authorization": f"Bearer {token}"}
+                     if token else {})
+        r.client = TestPairing._Client(
+            "127.0.0.1" if loopback else "10.0.0.5")
+        return r
+
+    def test_add_list_delete_roundtrip(self):
+        res = asyncio.run(app.favorite_add(self._req(
+            {"label": "Bluey", "op": "watch", "title": "bluey"},
+            token="tok"), login="tester"))
+        self.assertEqual(res["status"], "ok")
+        fav_id = res["fav_id"]
+        favs = asyncio.run(app.favorites(self._req(), login=None))[
+            "favorites"]
+        row = next(f for f in favs if f["fav_id"] == fav_id)
+        self.assertEqual(row["label"], "Bluey")
+        self.assertEqual(row["op"], "watch")
+        res = asyncio.run(app.favorite_remove(fav_id, self._req(),
+                                              login=None))
+        self.assertEqual(res["status"], "ok")
+        favs = asyncio.run(app.favorites(self._req(), login=None))[
+            "favorites"]
+        self.assertFalse(any(f["fav_id"] == fav_id for f in favs))
+
+    def test_add_needs_label_and_content(self):
+        res = asyncio.run(app.favorite_add(self._req(
+            {"label": "X"}, token="t"), login="tester"))
+        self.assertEqual(res.status_code, 422)
+        res = asyncio.run(app.favorite_add(self._req(
+            {"op": "pause"}, token="t"), login="tester"))
+        self.assertEqual(res.status_code, 422)
+
+    def test_add_requires_auth(self):
+        res = asyncio.run(app.favorite_add(self._req(
+            {"label": "X", "op": "pause"}), login=None))
+        self.assertEqual(res.status_code, 401)
+
+    def test_state_reachable_loopback_without_token(self):
+        res = asyncio.run(app.state(self._req(), login=None))
+        self.assertEqual(res["status"], "ok")
+        res = asyncio.run(app.state(self._req(loopback=False), login=None))
+        self.assertEqual(res.status_code, 401)
 
 
 if __name__ == "__main__":

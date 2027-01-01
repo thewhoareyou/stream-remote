@@ -7,6 +7,7 @@
 #   pairing.sh [--rotate] [--macos|--linux]
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
+. "$REPO/deploy/env-paths.sh"
 
 ROTATE=0
 ENV_FILE=""
@@ -18,18 +19,7 @@ for a in "$@"; do
         *) echo "unknown flag: $a" >&2; exit 2 ;;
     esac
 done
-if [ -z "$ENV_FILE" ]; then
-    for c in "$REPO/deploy/macos/controller.env" \
-             "$REPO/deploy/controller.env"; do
-        if [ -f "$c" ]; then ENV_FILE="$c"; break; fi
-    done
-fi
-if [ -z "$ENV_FILE" ]; then
-    case "$(uname -s)" in
-        Darwin) ENV_FILE="$REPO/deploy/macos/controller.env" ;;
-        *)      ENV_FILE="$REPO/deploy/controller.env" ;;
-    esac
-fi
+[ -z "$ENV_FILE" ] && ENV_FILE="$(sr_env_file "$REPO")"
 [ -f "$ENV_FILE" ] || { echo "no controller.env — run deploy/install.sh first"; exit 1; }
 
 if [ "$ROTATE" = 0 ] && grep -q '^STREAM_REMOTE_TOKEN_HASH=.\+' "$ENV_FILE"; then

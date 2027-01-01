@@ -18,9 +18,11 @@ export STREAM_REMOTE_SESSION="$(cat "$RUNTIME_DIR/session")"
 # inherit it
 dbus-update-activation-environment --all 2>/dev/null || true
 
-# Static config (sock/ledger/catalog/token hash)
+# Static config (sock/ledger/catalog/token hash) — XDG path first,
+# legacy repo-side controller.env still honored.
 set -a
-. "$REPO/deploy/controller.env"
+. "$REPO/deploy/env-paths.sh"
+. "$(sr_env_file "$REPO")"
 set +a
 export STREAM_REMOTE_SOCK="$RUNTIME_DIR/bridge.sock"
 export STREAM_REMOTE_SESSION
